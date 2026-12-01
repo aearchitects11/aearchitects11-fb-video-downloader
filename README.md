@@ -1,4 +1,4 @@
-# FB Video Downloader
+# Video Downloader (Facebook · Instagram · TikTok)
 
 Android app to save public Facebook videos and reels to the phone.
 

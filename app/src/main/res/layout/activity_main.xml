@@ -16,7 +16,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="24dp"
-            android:text="FB Video"
+            android:text="Video"
             android:textColor="@color/text_primary"
             android:textSize="32sp"
             android:textStyle="bold" />
@@ -33,14 +33,14 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:layout_marginBottom="28dp"
-            android:text="Facebook app mein video par Share → Download video dabayein, ya link yahan paste karein."
+            android:text="Facebook, Instagram ya TikTok mein video par Share dabayein aur Video Downloader chunein — ya link yahan paste karein."
             android:textColor="@color/text_secondary"
             android:textSize="14sp" />
 
         <com.google.android.material.textfield.TextInputLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:hint="Facebook video link"
+            android:hint="Facebook / Instagram / TikTok link"
             app:boxStrokeColor="@color/gold"
             app:hintTextColor="@color/gold"
             app:endIconMode="clear_text"

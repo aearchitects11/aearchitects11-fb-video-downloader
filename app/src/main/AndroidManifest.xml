@@ -22,7 +22,7 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Appears in Facebook's "Share > More" sheet -->
+            <!-- Appears in the Share sheet of Facebook, Instagram, TikTok -->
             <intent-filter android:label="Download video">
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />

@@ -23,9 +23,9 @@ jobs:
         run: gradle :app:assembleRelease --stacktrace
 
       - name: Rename APK
-        run: cp app/build/outputs/apk/release/app-release.apk FB-Downloader.apk
+        run: cp app/build/outputs/apk/release/app-release.apk Video-Downloader.apk
 
       - uses: actions/upload-artifact@v4
         with:
-          name: FB-Downloader-APK
-          path: FB-Downloader.apk
+          name: Video-Downloader-APK
+          path: Video-Downloader.apk

@@ -51,7 +51,7 @@ class MainActivity : AppCompatActivity() {
         handleShare(intent)
     }
 
-    /** Link shared from the Facebook app → fill and start automatically. */
+    /** Link shared from Facebook / Instagram / TikTok → fill and start automatically. */
     private fun handleShare(intent: Intent?) {
         if (intent?.action != Intent.ACTION_SEND) return
         val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
@@ -68,14 +68,21 @@ class MainActivity : AppCompatActivity() {
         else showStatus("Clipboard mein koi link nahi mila.", error = true)
     }
 
-    private fun isFacebookLink(url: String) =
-        Regex("""(facebook\.com|fb\.watch|fb\.com|fb\.me)""", RegexOption.IGNORE_CASE)
-            .containsMatchIn(url)
+    private fun platformOf(url: String): String? {
+        val u = url.lowercase()
+        return when {
+            Regex("""(facebook\.com|fb\.watch|fb\.com|fb\.me)""").containsMatchIn(u) -> "Facebook"
+            Regex("""(instagram\.com|instagr\.am)""").containsMatchIn(u) -> "Instagram"
+            Regex("""tiktok\.com""").containsMatchIn(u) -> "TikTok"
+            else -> null
+        }
+    }
 
     private fun startDownload() {
         val url = urlRegex.find(b.inputUrl.text.toString().trim())?.value
-        if (url == null) { showStatus("Pehle Facebook video ka link paste karein.", error = true); return }
-        if (!isFacebookLink(url)) { showStatus("Yeh Facebook link nahi lag raha.", error = true); return }
+        if (url == null) { showStatus("Pehle video ka link paste karein.", error = true); return }
+        val platform = platformOf(url)
+        if (platform == null) { showStatus("Sirf Facebook, Instagram aur TikTok links chalte hain.", error = true); return }
 
         val mode = when (b.qualityGroup.checkedButtonId) {
             R.id.optSd -> Mode.SD
@@ -93,7 +100,7 @@ class MainActivity : AppCompatActivity() {
             val initError = App.engineReady.await()
             if (initError != null) { fail("Engine start nahi hua: $initError"); return@launch }
 
-            showStatus("Video dhoond rahe hain…")
+            showStatus("$platform video dhoond rahe hain…")
             val result = withContext(Dispatchers.IO) { runCatching { download(url, mode) } }
 
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -103,13 +110,15 @@ class MainActivity : AppCompatActivity() {
                 savedUri = uri
                 savedMime = if (mode == Mode.AUDIO) "audio/mpeg" else "video/mp4"
                 setDone()
-                val where = if (mode == Mode.AUDIO) "Music/FB Downloads" else "Movies/FB Downloads"
-                showStatus("✓ Save ho gaya\n$name\n($where)")
-            }.onFailure { fail(friendlyError(it)) }
+                val where = if (mode == Mode.AUDIO) "Music/$FOLDER" else "Movies/$FOLDER"
+                showStatus("✓ $platform video save ho gaya\n$name\n($where)")
+            }.onFailure { fail(friendlyError(it, platform)) }
         }
     }
 
     private enum class Mode { HD, SD, AUDIO }
+
+    companion object { const val FOLDER = "AE Downloads" }
 
     /** Runs yt-dlp into a temp folder, then moves the file into the phone's gallery. */
     private fun download(url: String, mode: Mode): Pair<Uri, String> {
@@ -163,7 +172,7 @@ class MainActivity : AppCompatActivity() {
             MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         else
             MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        val folder = (if (audio) Environment.DIRECTORY_MUSIC else Environment.DIRECTORY_MOVIES) + "/FB Downloads"
+        val folder = (if (audio) Environment.DIRECTORY_MUSIC else Environment.DIRECTORY_MOVIES) + "/$FOLDER"
 
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
@@ -197,11 +206,15 @@ class MainActivity : AppCompatActivity() {
         showStatus("Download ho raha hai… ${progress.toInt()}%$etaText")
     }
 
-    private fun friendlyError(t: Throwable): String {
+    private fun friendlyError(t: Throwable, platform: String): String {
         val msg = (t.message ?: "").lowercase()
         return when {
+            platform == "Instagram" && ("login" in msg || "rate-limit" in msg || "not available" in msg || "cookies" in msg) ->
+                "Instagram ne login maanga. Yeh post private hai, ya Instagram ne thori dair ke liye rok diya hai — kuch minute baad dobara try karein."
             "login" in msg || "private" in msg || "cookies" in msg || "cannot parse data" in msg ->
                 "Yeh video private hai ya login maangti hai. Sirf public videos download hoti hain."
+            "no video" in msg && platform == "Instagram" ->
+                "Is Instagram post mein video nahi hai (sirf photo)."
             "unable to resolve host" in msg || "network" in msg || "timed out" in msg ->
                 "Internet connection check karein."
             "unsupported url" in msg -> "Yeh link support nahi hota. Video ka direct link share karein."
