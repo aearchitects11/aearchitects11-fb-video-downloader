@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg">#1E1F21</color>
+    <color name="surface">#2C2D30</color>
+    <color name="gold">#C9A24B</color>
+    <color name="text_primary">#F2F0EA</color>
+    <color name="text_secondary">#9C9A94</color>
+    <color name="error">#E57373</color>
+</resources>
