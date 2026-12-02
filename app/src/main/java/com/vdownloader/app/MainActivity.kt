@@ -151,7 +151,7 @@ class MainActivity : AppCompatActivity() {
                 showStatus("✓ $platform video save ho gaya\n$name\n($where)")
             }.onFailure {
                 fail(friendlyError(it, platform))
-                if (isLoginError(it)) {
+                if (isLoginError(it) || (site == Site.X && hiddenOnX(it))) {
                     loginNeededFor = site
                     b.btnLoginFix.text = if (Cookies.isLoggedIn(site))
                         "${site.label} dobara login karein" else "${site.label} login karein"
@@ -262,9 +262,19 @@ class MainActivity : AppCompatActivity() {
             "nsfw", "protected").any { it in m }
     }
 
+    /** X returns "no video" for 18+/sensitive posts when not logged in. */
+    private fun hiddenOnX(t: Throwable): Boolean {
+        val m = (t.message ?: "").lowercase()
+        return "no video" in m || "nsfw" in m || "sensitive" in m || "age-restricted" in m
+    }
+
     private fun friendlyError(t: Throwable, platform: String): String {
         val msg = (t.message ?: "").lowercase()
         return when {
+            platform == "X" && hiddenOnX(t) && !Cookies.isLoggedIn(Site.X) ->
+                "X ne yeh video chhupa di hai (18+ / sensitive post). Neeche button se X login karein — phir download ho jayegi."
+            platform == "X" && hiddenOnX(t) ->
+                "X abhi bhi video nahi de raha. X app/website mein Settings → Privacy and safety → Content you see → \"Display media that may contain sensitive content\" ON karein, phir dobara try karein."
             isLoginError(t) ->
                 "$platform login maang raha hai. Neeche button se ek dafa login kar lein — phir yeh video download ho jayegi."
             "no video" in msg && (platform == "Instagram" || platform == "X") ->
