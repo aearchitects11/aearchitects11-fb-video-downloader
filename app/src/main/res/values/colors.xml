@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="bg">#1E1F21</color>
-    <color name="surface">#2C2D30</color>
-    <color name="gold">#C9A24B</color>
-    <color name="text_primary">#F2F0EA</color>
-    <color name="text_secondary">#9C9A94</color>
-    <color name="error">#E57373</color>
+    <color name="bg">#121417</color>
+    <color name="surface">#1F2329</color>
+    <color name="accent">#3D8BFD</color>
+    <color name="on_accent">#FFFFFF</color>
+    <color name="text_primary">#F1F3F5</color>
+    <color name="text_secondary">#8E959E</color>
+    <color name="ok">#4CC38A</color>
+    <color name="error">#F07178</color>
 </resources>

@@ -25,7 +25,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="Downloader"
-            android:textColor="@color/gold"
+            android:textColor="@color/accent"
             android:textSize="32sp" />
 
         <TextView
@@ -41,8 +41,8 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:hint="FB / Insta / TikTok / X link"
-            app:boxStrokeColor="@color/gold"
-            app:hintTextColor="@color/gold"
+            app:boxStrokeColor="@color/accent"
+            app:hintTextColor="@color/accent"
             app:endIconMode="clear_text"
             style="@style/Widget.Material3.TextInputLayout.OutlinedBox">
 
@@ -55,14 +55,32 @@
                 android:textColor="@color/text_primary" />
         </com.google.android.material.textfield.TextInputLayout>
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnPaste"
-            style="@style/Widget.Material3.Button.TextButton"
-            android:layout_width="wrap_content"
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_gravity="end"
-            android:text="Paste link"
-            android:textColor="@color/gold" />
+            android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnAccounts"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Accounts / Login"
+                android:textColor="@color/text_secondary" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnPaste"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Paste link"
+                android:textColor="@color/accent" />
+        </LinearLayout>
 
         <TextView
             android:layout_width="wrap_content"
@@ -102,9 +120,9 @@
             android:layout_width="match_parent"
             android:layout_height="60dp"
             android:layout_marginTop="28dp"
-            android:backgroundTint="@color/gold"
+            android:backgroundTint="@color/accent"
             android:text="Download"
-            android:textColor="@color/bg"
+            android:textColor="@color/on_accent"
             android:textSize="17sp"
             android:textStyle="bold"
             app:cornerRadius="14dp" />
@@ -126,7 +144,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="20dp"
             android:indeterminate="true"
-            app:indicatorColor="@color/gold"
+            app:indicatorColor="@color/accent"
             app:trackColor="@color/surface"
             app:trackCornerRadius="4dp"
             app:trackThickness="6dp" />
@@ -138,6 +156,18 @@
             android:layout_marginTop="16dp"
             android:textColor="@color/text_secondary"
             android:textSize="15sp" />
+
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnLoginFix"
+            android:layout_width="match_parent"
+            android:layout_height="52dp"
+            android:layout_marginTop="12dp"
+            android:backgroundTint="@color/surface"
+            android:text="Login karein"
+            android:textColor="@color/accent"
+            android:visibility="gone"
+            app:cornerRadius="12dp" />
 
         <LinearLayout
             android:id="@+id/doneRow"
@@ -174,13 +204,5 @@
             android:layout_height="0dp"
             android:layout_weight="1" />
 
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_gravity="center_horizontal"
-            android:layout_marginTop="32dp"
-            android:text="adeel ehsan architects"
-            android:textColor="@color/text_secondary"
-            android:textSize="11sp" />
     </LinearLayout>
 </ScrollView>

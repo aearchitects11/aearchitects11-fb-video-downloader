@@ -1,4 +1,4 @@
-package com.adeelehsan.fbdownloader
+package com.vdownloader.app
 
 import android.content.ClipboardManager
 import android.content.ContentValues
@@ -9,9 +9,11 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.view.View
 import android.view.WindowManager
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
-import com.adeelehsan.fbdownloader.databinding.ActivityMainBinding
+import com.vdownloader.app.databinding.ActivityMainBinding
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.Dispatchers
@@ -25,11 +27,51 @@ class MainActivity : AppCompatActivity() {
     private lateinit var b: ActivityMainBinding
     private var job: Job? = null
     private var cancelled = false
-    private val processId = "fbdl"
+    private val processId = "vd"
     private var savedUri: Uri? = null
     private var savedMime = "video/mp4"
 
     private val urlRegex = Regex("""https?://[^\s"'<>]+""")
+    private var loginNeededFor: Site? = null
+
+    /** After logging in from the error screen, retry the same link automatically. */
+    private val loginLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        if (res.resultCode == RESULT_OK && loginNeededFor != null && b.inputUrl.text?.isNotBlank() == true) {
+            startDownload()
+        }
+    }
+
+    private fun openLogin(site: Site) {
+        loginLauncher.launch(Intent(this, LoginActivity::class.java)
+            .putExtra(LoginActivity.EXTRA_SITE, site.name))
+    }
+
+    private fun showAccounts() {
+        val sites = Site.values()
+        val labels = sites.map { s ->
+            s.label + if (Cookies.isLoggedIn(s)) "   — logged in ✓" else "   — login karein"
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Accounts")
+            .setItems(labels) { _, i ->
+                val site = sites[i]
+                if (Cookies.isLoggedIn(site)) {
+                    AlertDialog.Builder(this)
+                        .setTitle(site.label)
+                        .setMessage("Logged in hai. Logout karna hai?")
+                        .setPositiveButton("Logout") { _, _ -> Cookies.logout(site) }
+                        .setNegativeButton("Rehne dein", null)
+                        .show()
+                } else {
+                    loginNeededFor = null
+                    openLogin(site)
+                }
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -37,6 +79,8 @@ class MainActivity : AppCompatActivity() {
         setContentView(b.root)
 
         b.btnPaste.setOnClickListener { pasteFromClipboard() }
+        b.btnAccounts.setOnClickListener { showAccounts() }
+        b.btnLoginFix.setOnClickListener { loginNeededFor?.let { openLogin(it) } }
         b.btnDownload.setOnClickListener { startDownload() }
         b.btnCancel.setOnClickListener { cancelDownload() }
         b.btnOpen.setOnClickListener { openSaved() }
@@ -68,22 +112,11 @@ class MainActivity : AppCompatActivity() {
         else showStatus("Clipboard mein koi link nahi mila.", error = true)
     }
 
-    private fun platformOf(url: String): String? {
-        val u = url.lowercase()
-        return when {
-            Regex("""(facebook\.com|fb\.watch|fb\.com|fb\.me)""").containsMatchIn(u) -> "Facebook"
-            Regex("""(instagram\.com|instagr\.am)""").containsMatchIn(u) -> "Instagram"
-            Regex("""tiktok\.com""").containsMatchIn(u) -> "TikTok"
-            Regex("""(^|[/.])(x\.com|twitter\.com|t\.co)/""").containsMatchIn(u) -> "X"
-            else -> null
-        }
-    }
-
     private fun startDownload() {
         val url = urlRegex.find(b.inputUrl.text.toString().trim())?.value
         if (url == null) { showStatus("Pehle video ka link paste karein.", error = true); return }
-        val platform = platformOf(url)
-        if (platform == null) { showStatus("Sirf Facebook, Instagram, TikTok aur X links chalte hain.", error = true); return }
+        val site = Site.fromUrl(url)
+        if (site == null) { showStatus("Sirf Facebook, Instagram, TikTok aur X links chalte hain.", error = true); return }
 
         val mode = when (b.qualityGroup.checkedButtonId) {
             R.id.optSd -> Mode.SD
@@ -91,8 +124,11 @@ class MainActivity : AppCompatActivity() {
             else -> Mode.HD
         }
 
+        val platform = site.label
         cancelled = false
         savedUri = null
+        loginNeededFor = null
+        b.btnLoginFix.visibility = View.GONE
         setBusy()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
@@ -113,13 +149,21 @@ class MainActivity : AppCompatActivity() {
                 setDone()
                 val where = if (mode == Mode.AUDIO) "Music/$FOLDER" else "Movies/$FOLDER"
                 showStatus("✓ $platform video save ho gaya\n$name\n($where)")
-            }.onFailure { fail(friendlyError(it, platform)) }
+            }.onFailure {
+                fail(friendlyError(it, platform))
+                if (isLoginError(it)) {
+                    loginNeededFor = site
+                    b.btnLoginFix.text = if (Cookies.isLoggedIn(site))
+                        "${site.label} dobara login karein" else "${site.label} login karein"
+                    b.btnLoginFix.visibility = View.VISIBLE
+                }
+            }
         }
     }
 
     private enum class Mode { HD, SD, AUDIO }
 
-    companion object { const val FOLDER = "AE Downloads" }
+    companion object { const val FOLDER = "Video Downloader" }
 
     /** Runs yt-dlp into a temp folder, then moves the file into the phone's gallery. */
     private fun download(url: String, mode: Mode): Pair<Uri, String> {
@@ -130,6 +174,10 @@ class MainActivity : AppCompatActivity() {
             addOption("--no-mtime")
             addOption("--no-playlist")
             addOption("--restrict-filenames")
+            // Use the accounts you logged into inside the app (Instagram etc.)
+            Cookies.export(File(cacheDir, "auth").apply { mkdirs() })?.let {
+                addOption("--cookies", it.absolutePath)
+            }
             when (mode) {
                 Mode.HD -> {
                     addOption("-f", "bv*+ba/b")
@@ -207,13 +255,18 @@ class MainActivity : AppCompatActivity() {
         showStatus("Download ho raha hai… ${progress.toInt()}%$etaText")
     }
 
+    private fun isLoginError(t: Throwable): Boolean {
+        val m = (t.message ?: "").lowercase()
+        return listOf("login", "log in", "cookies", "private", "rate-limit", "rate limit",
+            "not available", "cannot parse data", "authentication", "sign in", "age-restricted",
+            "nsfw", "protected").any { it in m }
+    }
+
     private fun friendlyError(t: Throwable, platform: String): String {
         val msg = (t.message ?: "").lowercase()
         return when {
-            platform == "Instagram" && ("login" in msg || "rate-limit" in msg || "not available" in msg || "cookies" in msg) ->
-                "Instagram ne login maanga. Yeh post private hai, ya Instagram ne thori dair ke liye rok diya hai — kuch minute baad dobara try karein."
-            "login" in msg || "private" in msg || "cookies" in msg || "cannot parse data" in msg ->
-                "Yeh video private hai ya login maangti hai. Sirf public videos download hoti hain."
+            isLoginError(t) ->
+                "$platform login maang raha hai. Neeche button se ek dafa login kar lein — phir yeh video download ho jayegi."
             "no video" in msg && (platform == "Instagram" || platform == "X") ->
                 "Is post mein video nahi hai (sirf photo ya text)."
             "unable to resolve host" in msg || "network" in msg || "timed out" in msg ->

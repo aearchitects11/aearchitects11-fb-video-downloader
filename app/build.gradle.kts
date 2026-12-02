@@ -4,24 +4,24 @@ plugins {
 }
 
 android {
-    namespace = "com.adeelehsan.fbdownloader"
+    namespace = "com.vdownloader.app"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.adeelehsan.fbdownloader"
+        applicationId = "com.vdownloader.app"
         minSdk = 29
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 1
+        versionName = "2.0"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
     signingConfigs {
         create("release") {
             storeFile = file("release.keystore")
-            storePassword = "fbdl123456"
-            keyAlias = "fbdl"
-            keyPassword = "fbdl123456"
+            storePassword = "vd2026key"
+            keyAlias = "vd"
+            keyPassword = "vd2026key"
         }
     }
 

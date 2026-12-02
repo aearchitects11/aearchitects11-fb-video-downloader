@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.FBDL" parent="Theme.Material3.Dark.NoActionBar">
-        <item name="colorPrimary">@color/gold</item>
-        <item name="colorOnPrimary">@color/bg</item>
-        <item name="colorSecondary">@color/gold</item>
+    <style name="Theme.VD" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/accent</item>
+        <item name="colorOnPrimary">@color/on_accent</item>
+        <item name="colorSecondary">@color/accent</item>
         <item name="android:colorBackground">@color/bg</item>
         <item name="colorSurface">@color/surface</item>
         <item name="android:statusBarColor">@color/bg</item>
@@ -16,6 +16,6 @@
         <item name="android:layout_weight">1</item>
         <item name="android:textColor">@color/quality_text</item>
         <item name="backgroundTint">@color/quality_bg</item>
-        <item name="strokeColor">@color/gold</item>
+        <item name="strokeColor">@color/accent</item>
     </style>
 </resources>
