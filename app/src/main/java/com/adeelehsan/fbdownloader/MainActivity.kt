@@ -51,7 +51,7 @@ class MainActivity : AppCompatActivity() {
         handleShare(intent)
     }
 
-    /** Link shared from Facebook / Instagram / TikTok → fill and start automatically. */
+    /** Link shared from Facebook / Instagram / TikTok / X → fill and start automatically. */
     private fun handleShare(intent: Intent?) {
         if (intent?.action != Intent.ACTION_SEND) return
         val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
@@ -74,6 +74,7 @@ class MainActivity : AppCompatActivity() {
             Regex("""(facebook\.com|fb\.watch|fb\.com|fb\.me)""").containsMatchIn(u) -> "Facebook"
             Regex("""(instagram\.com|instagr\.am)""").containsMatchIn(u) -> "Instagram"
             Regex("""tiktok\.com""").containsMatchIn(u) -> "TikTok"
+            Regex("""(^|[/.])(x\.com|twitter\.com|t\.co)/""").containsMatchIn(u) -> "X"
             else -> null
         }
     }
@@ -82,7 +83,7 @@ class MainActivity : AppCompatActivity() {
         val url = urlRegex.find(b.inputUrl.text.toString().trim())?.value
         if (url == null) { showStatus("Pehle video ka link paste karein.", error = true); return }
         val platform = platformOf(url)
-        if (platform == null) { showStatus("Sirf Facebook, Instagram aur TikTok links chalte hain.", error = true); return }
+        if (platform == null) { showStatus("Sirf Facebook, Instagram, TikTok aur X links chalte hain.", error = true); return }
 
         val mode = when (b.qualityGroup.checkedButtonId) {
             R.id.optSd -> Mode.SD
@@ -213,8 +214,8 @@ class MainActivity : AppCompatActivity() {
                 "Instagram ne login maanga. Yeh post private hai, ya Instagram ne thori dair ke liye rok diya hai — kuch minute baad dobara try karein."
             "login" in msg || "private" in msg || "cookies" in msg || "cannot parse data" in msg ->
                 "Yeh video private hai ya login maangti hai. Sirf public videos download hoti hain."
-            "no video" in msg && platform == "Instagram" ->
-                "Is Instagram post mein video nahi hai (sirf photo)."
+            "no video" in msg && (platform == "Instagram" || platform == "X") ->
+                "Is post mein video nahi hai (sirf photo ya text)."
             "unable to resolve host" in msg || "network" in msg || "timed out" in msg ->
                 "Internet connection check karein."
             "unsupported url" in msg -> "Yeh link support nahi hota. Video ka direct link share karein."
