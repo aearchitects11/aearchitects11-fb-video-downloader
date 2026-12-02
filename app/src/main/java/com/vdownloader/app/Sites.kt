@@ -1,6 +1,9 @@
 package com.vdownloader.app
 
+import android.content.Context
+import android.content.SharedPreferences
 import android.webkit.CookieManager
+import org.json.JSONObject
 import java.io.File
 
 /** Supported sites, their login pages, and the cookie that proves you're logged in. */
@@ -34,9 +37,20 @@ enum class Site(
     }
 }
 
+/**
+ * Logins are kept in two places so they survive app restarts and phone reboots:
+ * the WebView cookie store, and a private copy in the app's own storage.
+ */
 object Cookies {
 
-    private fun pairs(site: Site): Map<String, String> {
+    private var prefs: SharedPreferences? = null
+
+    fun init(ctx: Context) {
+        prefs = ctx.getSharedPreferences("logins", Context.MODE_PRIVATE)
+        restoreAll()
+    }
+
+    private fun live(site: Site): Map<String, String> {
         val cm = CookieManager.getInstance()
         val out = LinkedHashMap<String, String>()
         for (u in site.cookieUrls) {
@@ -48,7 +62,42 @@ object Cookies {
         return out
     }
 
+    private fun saved(site: Site): Map<String, String> {
+        val raw = prefs?.getString(site.name, null) ?: return emptyMap()
+        return try {
+            val o = JSONObject(raw)
+            o.keys().asSequence().associateWith { o.getString(it) }
+        } catch (_: Exception) { emptyMap() }
+    }
+
+    /** Live cookies win; saved copy fills anything the WebView dropped. */
+    private fun pairs(site: Site): Map<String, String> = saved(site) + live(site)
+
     fun isLoggedIn(site: Site): Boolean = pairs(site)[site.sessionCookie]?.isNotEmpty() == true
+
+    /** Called after login (and after each download) to keep the saved copy fresh. */
+    fun save(site: Site) {
+        val p = live(site)
+        if (p[site.sessionCookie].isNullOrEmpty()) return
+        prefs?.edit()?.putString(site.name, JSONObject(p).toString())?.apply()
+        CookieManager.getInstance().flush()
+    }
+
+    fun saveAll() = Site.values().forEach { save(it) }
+
+    /** Put saved logins back into the WebView store if it lost them. */
+    private fun restoreAll() {
+        val cm = CookieManager.getInstance()
+        cm.setAcceptCookie(true)
+        for (site in Site.values()) {
+            val s = saved(site)
+            if (s.isEmpty() || live(site)[site.sessionCookie] != null) continue
+            for (u in site.cookieUrls) for ((k, v) in s) {
+                cm.setCookie(u, "$k=$v; Domain=${site.domains.first()}; Path=/; Max-Age=31536000; Secure")
+            }
+        }
+        cm.flush()
+    }
 
     /**
      * Writes all logged-in sites' cookies as a Netscape cookies.txt for yt-dlp.
@@ -72,14 +121,13 @@ object Cookies {
     }
 
     fun logout(site: Site) {
+        prefs?.edit()?.remove(site.name)?.apply()
         val cm = CookieManager.getInstance()
         for (u in site.cookieUrls) {
             cm.getCookie(u)?.split(";")?.forEach { part ->
                 val name = part.substringBefore('=').trim()
                 if (name.isEmpty()) return@forEach
-                for (d in site.domains) {
-                    cm.setCookie(u, "$name=; Max-Age=0; Domain=$d; Path=/")
-                }
+                for (d in site.domains) cm.setCookie(u, "$name=; Max-Age=0; Domain=$d; Path=/")
                 cm.setCookie(u, "$name=; Max-Age=0; Path=/")
             }
         }

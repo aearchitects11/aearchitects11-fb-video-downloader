@@ -22,6 +22,7 @@ class App : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        Cookies.init(this)
         appScope.launch {
             try {
                 YoutubeDL.getInstance().init(this@App)

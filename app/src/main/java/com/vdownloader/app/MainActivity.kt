@@ -145,6 +145,7 @@ class MainActivity : AppCompatActivity() {
             if (cancelled) { setIdle(); showStatus("Download cancel ho gaya."); return@launch }
 
             result.onSuccess { (uri, name) ->
+                Cookies.saveAll()
                 savedUri = uri
                 savedMime = if (mode == Mode.AUDIO) "audio/mpeg" else "video/mp4"
                 setDone()

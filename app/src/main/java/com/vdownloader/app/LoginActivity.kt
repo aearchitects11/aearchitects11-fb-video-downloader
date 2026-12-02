@@ -48,7 +48,7 @@ class LoginActivity : AppCompatActivity() {
             }
             override fun onPageFinished(view: WebView, url: String) {
                 b.loginProgress.visibility = View.GONE
-                if (Cookies.isLoggedIn(site)) b.btnDone.text = "Done ✓"
+                if (Cookies.isLoggedIn(site)) { Cookies.save(site); b.btnDone.text = "Done ✓" }
             }
         }
         b.web.loadUrl(site.loginUrl)
@@ -64,6 +64,7 @@ class LoginActivity : AppCompatActivity() {
 
     private fun finishLogin() {
         CookieManager.getInstance().flush()
+        Cookies.save(site)
         val ok = Cookies.isLoggedIn(site)
         Toast.makeText(this,
             if (ok) "${site.label} login ho gaya ✓" else "${site.label} login nahi hua",
