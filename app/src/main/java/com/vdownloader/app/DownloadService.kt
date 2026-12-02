@@ -102,7 +102,7 @@ class DownloadService : Service() {
             ACTION_START -> {
                 val url = intent.getStringExtra("url") ?: return START_NOT_STICKY
                 val mode = Mode.valueOf(intent.getStringExtra("mode") ?: Mode.HD.name)
-                goForeground(progressNotif("Shuru ho raha hai…", -1f))
+                goForeground(progressNotif("Starting…", -1f))
                 synchronized(queue) { queue.addLast(url to mode) }
                 if (worker?.isActive == true) {
                     _state.value = _state.value.copy(queued = queue.size)
@@ -146,29 +146,29 @@ class DownloadService : Service() {
             }
         }
 
-        busy("Engine tayyar ho raha hai…")
+        busy("Getting ready…")
         val initError = App.engineReady.await()
         if (initError != null) {
-            finishFailed(url, mode, site, "Engine start nahi hua: $initError", null); return
+            finishFailed(url, mode, site, "Downloader failed to start: $initError", null); return
         }
 
-        busy("$label video dhoond rahe hain…")
+        busy("Finding $label video…")
         val result = runCatching { download(url, mode) { p, eta ->
-            if (p >= 0) busy("Download ho raha hai… ${p.toInt()}%" +
-                (if (eta > 0) "  •  ${eta}s baqi" else ""), p)
+            if (p >= 0) busy("Downloading… ${p.toInt()}%" +
+                (if (eta > 0) "  •  ${eta}s left" else ""), p)
         } }
 
         if (cancelled) {
-            _state.value = DlState(Phase.CANCELLED, "Download cancel ho gaya.", lastUrl = url, lastMode = mode)
+            _state.value = DlState(Phase.CANCELLED, "Download cancelled.", lastUrl = url, lastMode = mode)
             return
         }
         result.onSuccess { (uri, name) ->
             Cookies.saveAll()
             val mime = if (mode == Mode.AUDIO) "audio/mpeg" else "video/mp4"
             val where = if (mode == Mode.AUDIO) "Music/$FOLDER" else "Movies/$FOLDER"
-            _state.value = DlState(Phase.DONE, "✓ $label video save ho gaya\n$name\n($where)",
+            _state.value = DlState(Phase.DONE, "✓ $label video saved\n$name\n($where)",
                 100f, site, null, url, mode, uri, mime, queue.size)
-            doneNotif("✓ $label video save ho gaya", name, uri)
+            doneNotif("✓ $label video saved", name, uri)
         }.onFailure { t ->
             val needsLogin = Errors.isLoginError(t) || (site == Site.X && Errors.hiddenOnX(t))
             finishFailed(url, mode, site, Errors.friendly(t, label), if (needsLogin) site else null)
@@ -182,7 +182,7 @@ class DownloadService : Service() {
             PendingIntent.FLAG_IMMUTABLE)
         nm.notify(System.currentTimeMillis().toInt(), NotificationCompat.Builder(this, CH_DONE)
             .setSmallIcon(android.R.drawable.stat_notify_error)
-            .setContentTitle("${site.label} download nahi hua")
+            .setContentTitle("${site.label} download failed")
             .setContentText(msg.lines().first())
             .setStyle(NotificationCompat.BigTextStyle().bigText(msg))
             .setContentIntent(open).setAutoCancel(true).build())
@@ -192,7 +192,7 @@ class DownloadService : Service() {
         cancelled = true
         synchronized(queue) { queue.clear() }
         try { YoutubeDL.getInstance().destroyProcessById(PROCESS_ID) } catch (_: Exception) {}
-        _state.value = DlState(Phase.CANCELLED, "Download cancel ho gaya.",
+        _state.value = DlState(Phase.CANCELLED, "Download cancelled.",
             lastUrl = _state.value.lastUrl, lastMode = _state.value.lastMode)
         if (worker?.isActive != true) {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -217,7 +217,7 @@ class DownloadService : Service() {
         val q = queue.size
         return NotificationCompat.Builder(this, CH_PROGRESS)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle(if (q > 0) "Video download ho rahi hai (+$q queue mein)" else "Video download ho rahi hai")
+            .setContentTitle(if (q > 0) "Downloading video (+$q in queue)" else "Downloading video")
             .setContentText(text)
             .setProgress(100, if (p < 0) 0 else p.toInt(), p < 0)
             .setOngoing(true).setOnlyAlertOnce(true)
@@ -259,7 +259,7 @@ class DownloadService : Service() {
         val out = tmp.listFiles()
             ?.filter { it.isFile && it.extension.lowercase() in setOf("mp4", "mkv", "webm", "mp3", "m4a") }
             ?.maxByOrNull { it.length() }
-            ?: throw IllegalStateException("File nahi bani")
+            ?: throw IllegalStateException("No file was created")
         val uri = saveToMediaStore(out, mode == Mode.AUDIO)
         tmp.deleteRecursively()
         return uri to out.name
@@ -281,7 +281,7 @@ class DownloadService : Service() {
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         val uri = contentResolver.insert(collection, values)
-            ?: throw IllegalStateException("Gallery mein jagah nahi bani")
+            ?: throw IllegalStateException("Could not save to Gallery")
         contentResolver.openOutputStream(uri)!!.use { os -> file.inputStream().use { it.copyTo(os) } }
         values.clear(); values.put(MediaStore.MediaColumns.IS_PENDING, 0)
         contentResolver.update(uri, values, null, null)
@@ -307,19 +307,19 @@ object Errors {
         val msg = (t.message ?: "").lowercase()
         return when {
             platform == "X" && hiddenOnX(t) && !Cookies.isLoggedIn(Site.X) ->
-                "X ne yeh video chhupa di hai (18+ / sensitive post). Neeche button se X login karein — phir download ho jayegi."
+                "X hides this video (18+ / sensitive post). Log in to X with the button below, then it will download."
             platform == "X" && hiddenOnX(t) ->
-                "X abhi bhi video nahi de raha. X app/website mein Settings → Privacy and safety → Content you see → \"Display media that may contain sensitive content\" ON karein, phir dobara try karein."
+                "X still won't show this video. In the X app or website, go to Settings → Privacy and safety → Content you see and turn ON \"Display media that may contain sensitive content\", then try again."
             isLoginError(t) ->
-                "$platform login maang raha hai. Neeche button se ek dafa login kar lein — phir yeh video download ho jayegi."
+                "$platform requires a login. Log in once with the button below, then this video will download."
             "no video" in msg && (platform == "Instagram" || platform == "X") ->
-                "Is post mein video nahi hai (sirf photo ya text)."
+                "This post has no video (only photos or text)."
             "unable to resolve host" in msg || "network" in msg || "timed out" in msg ->
-                "Internet connection check karein."
-            "unsupported url" in msg -> "Yeh link support nahi hota. Video ka direct link share karein."
+                "Check your internet connection."
+            "unsupported url" in msg -> "This link is not supported. Share the direct link to the video."
             "no video formats" in msg || "requested format" in msg ->
-                "Is video ka yeh quality nahi mili. Doosra option try karein."
-            else -> "Download fail hua.\n" + (t.message ?: "").lines().lastOrNull { it.isNotBlank() }.orEmpty().take(200)
+                "This quality is not available for this video. Try another option."
+            else -> "Download failed.\n" + (t.message ?: "").lines().lastOrNull { it.isNotBlank() }.orEmpty().take(200)
         }
     }
 }

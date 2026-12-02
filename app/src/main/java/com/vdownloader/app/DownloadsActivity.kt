@@ -140,8 +140,8 @@ class DownloadsActivity : AppCompatActivity() {
 
     private fun confirmDelete(item: Item) {
         AlertDialog.Builder(this)
-            .setTitle("Delete karein?")
-            .setMessage("\"${item.name}\" phone se hamesha ke liye delete ho jayegi.")
+            .setTitle("Delete this file?")
+            .setMessage("\"${item.name}\" will be permanently deleted from your phone.")
             .setPositiveButton("Delete") { _, _ -> delete(item) }
             .setNegativeButton("Cancel", null)
             .show()
@@ -158,7 +158,7 @@ class DownloadsActivity : AppCompatActivity() {
                 val pi = MediaStore.createDeleteRequest(contentResolver, listOf(item.uri))
                 deleteLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
             } else {
-                Toast.makeText(this, "Gallery app se delete karein.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Delete it from your Gallery app.", Toast.LENGTH_SHORT).show()
             }
         }
     }

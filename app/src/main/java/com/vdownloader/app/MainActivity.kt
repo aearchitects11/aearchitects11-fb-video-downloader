@@ -87,13 +87,13 @@ class MainActivity : AppCompatActivity() {
         val text = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
         val url = urlRegex.find(text)?.value
         if (url != null) b.inputUrl.setText(url)
-        else showStatus("Clipboard mein koi link nahi mila.", error = true)
+        else showStatus("No link found in clipboard.", error = true)
     }
 
     private fun startDownload() {
         val url = urlRegex.find(b.inputUrl.text.toString().trim())?.value
-        if (url == null) { showStatus("Pehle video ka link paste karein.", error = true); return }
-        if (Site.fromUrl(url) == null) { showStatus("Sirf Facebook, Instagram, TikTok aur X links chalte hain.", error = true); return }
+        if (url == null) { showStatus("Paste a video link first.", error = true); return }
+        if (Site.fromUrl(url) == null) { showStatus("Only Facebook, Instagram, TikTok and X links are supported.", error = true); return }
         val mode = when (b.qualityGroup.checkedButtonId) {
             R.id.optSd -> Mode.SD
             R.id.optAudio -> Mode.AUDIO
@@ -102,7 +102,7 @@ class MainActivity : AppCompatActivity() {
         val wasBusy = current.phase == Phase.BUSY
         DownloadService.start(this, url, mode)
         b.inputUrl.setText("")
-        if (wasBusy) showStatus("Queue mein add ho gaya — pehli video ke baad download hogi.")
+        if (wasBusy) showStatus("Added to queue — it will download after the current one.")
     }
 
     private fun render(s: DlState) {
@@ -114,14 +114,14 @@ class MainActivity : AppCompatActivity() {
             else { b.progress.isIndeterminate = false; b.progress.setProgressCompat(s.progress.toInt().coerceIn(0, 100), true) }
         }
         // While busy you can still paste another link to queue it
-        b.btnDownload.text = if (busy) "Queue mein add karein" else "Download"
+        b.btnDownload.text = if (busy) "Add to queue" else "Download"
         b.btnCancel.visibility = if (busy) View.VISIBLE else View.GONE
         b.doneRow.visibility = if (s.phase == Phase.DONE && s.savedUri != null) View.VISIBLE else View.GONE
-        val queueText = if (s.queued > 0) "\n(+${s.queued} queue mein)" else ""
+        val queueText = if (s.queued > 0) "\n(+${s.queued} in queue)" else ""
         showStatus(s.text + queueText, error = s.phase == Phase.FAILED)
         if (s.loginSite != null && s.phase == Phase.FAILED) {
             b.btnLoginFix.text = if (Cookies.isLoggedIn(s.loginSite))
-                "${s.loginSite.label} dobara login karein" else "${s.loginSite.label} login karein"
+                "Log in to ${s.loginSite.label} again" else "Log in to ${s.loginSite.label}"
             b.btnLoginFix.visibility = View.VISIBLE
         } else b.btnLoginFix.visibility = View.GONE
     }
@@ -134,7 +134,7 @@ class MainActivity : AppCompatActivity() {
     private fun showAccounts() {
         val sites = Site.values()
         val labels = sites.map { s ->
-            s.label + if (Cookies.isLoggedIn(s)) "   — logged in ✓" else "   — login karein"
+            s.label + if (Cookies.isLoggedIn(s)) "   — logged in ✓" else "   — not logged in"
         }.toTypedArray()
         AlertDialog.Builder(this)
             .setTitle("Accounts")
@@ -143,9 +143,9 @@ class MainActivity : AppCompatActivity() {
                 if (Cookies.isLoggedIn(site)) {
                     AlertDialog.Builder(this)
                         .setTitle(site.label)
-                        .setMessage("Logged in hai. Logout karna hai?")
+                        .setMessage("You are logged in. Log out?")
                         .setPositiveButton("Logout") { _, _ -> Cookies.logout(site) }
-                        .setNegativeButton("Rehne dein", null)
+                        .setNegativeButton("Cancel", null)
                         .show()
                 } else openLogin(site)
             }

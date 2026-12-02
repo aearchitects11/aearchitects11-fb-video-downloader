@@ -67,7 +67,7 @@ class LoginActivity : AppCompatActivity() {
         Cookies.save(site)
         val ok = Cookies.isLoggedIn(site)
         Toast.makeText(this,
-            if (ok) "${site.label} login ho gaya ✓" else "${site.label} login nahi hua",
+            if (ok) "Logged in to ${site.label} ✓" else "Not logged in to ${site.label}",
             Toast.LENGTH_SHORT).show()
         setResult(if (ok) RESULT_OK else RESULT_CANCELED)
         finish()

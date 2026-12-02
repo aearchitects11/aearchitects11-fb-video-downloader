@@ -11,7 +11,7 @@
         android:paddingStart="20dp"
         android:paddingTop="28dp"
         android:paddingBottom="4dp"
-        android:text="Meri Downloads"
+        android:text="My Downloads"
         android:textColor="@color/text_primary"
         android:textSize="26sp"
         android:textStyle="bold" />
@@ -43,7 +43,7 @@
             android:layout_gravity="center"
             android:gravity="center"
             android:padding="32dp"
-            android:text="Abhi koi download nahi hai."
+            android:text="No downloads yet."
             android:textColor="@color/text_secondary"
             android:visibility="gone" />
     </FrameLayout>
