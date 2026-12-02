@@ -183,7 +183,7 @@
                 android:layout_marginEnd="8dp"
                 android:layout_weight="1"
                 android:backgroundTint="@color/surface"
-                android:text="Open"
+                android:text="▶  Play"
                 android:textColor="@color/text_primary"
                 app:cornerRadius="12dp" />
 
@@ -198,6 +198,19 @@
                 android:textColor="@color/text_primary"
                 app:cornerRadius="12dp" />
         </LinearLayout>
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnMyDownloads"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:layout_marginTop="28dp"
+            android:text="Meri Downloads"
+            android:textColor="@color/text_primary"
+            app:cornerRadius="14dp"
+            app:icon="@drawable/ic_folder"
+            app:iconTint="@color/accent"
+            app:strokeColor="@color/surface" />
 
         <View
             android:layout_width="match_parent"

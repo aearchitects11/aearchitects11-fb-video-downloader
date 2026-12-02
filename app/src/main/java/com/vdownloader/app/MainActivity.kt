@@ -80,6 +80,7 @@ class MainActivity : AppCompatActivity() {
 
         b.btnPaste.setOnClickListener { pasteFromClipboard() }
         b.btnAccounts.setOnClickListener { showAccounts() }
+        b.btnMyDownloads.setOnClickListener { startActivity(Intent(this, DownloadsActivity::class.java)) }
         b.btnLoginFix.setOnClickListener { loginNeededFor?.let { openLogin(it) } }
         b.btnDownload.setOnClickListener { startDownload() }
         b.btnCancel.setOnClickListener { cancelDownload() }
@@ -296,8 +297,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun openSaved() {
         val uri = savedUri ?: return
-        startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, savedMime)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        startActivity(Intent(this, PlayerActivity::class.java).setData(uri))
     }
 
     private fun shareSaved() {
