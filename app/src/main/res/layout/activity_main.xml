@@ -223,6 +223,18 @@
             app:iconTint="@color/accent"
             app:strokeColor="@color/surface" />
 
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnQueue"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:layout_marginTop="10dp"
+            android:text="Download queue"
+            android:textColor="@color/text_primary"
+            android:visibility="gone"
+            app:cornerRadius="14dp"
+            app:strokeColor="@color/surface" />
+
         <View
             android:layout_width="match_parent"
             android:layout_height="0dp"

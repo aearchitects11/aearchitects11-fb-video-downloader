@@ -34,7 +34,27 @@ enum class Mode { HD, SD, AUDIO }
 /** One queued job: a video link, or a batch of images. */
 data class Task(val url: String, val mode: Mode, val images: List<Img>? = null,
                 val referer: String = "", val ua: String = "",
-                val items: String? = null, val count: Int = 1)   // items = "1,3,4" for multi-video links
+                val items: String? = null, val count: Int = 1,   // items = "1,3,4" for multi-video links
+                val id: Long = System.nanoTime()) {
+    @Volatile var held = false
+    @Volatile var progress = -1f
+    @Volatile var status = ""
+    @Volatile var nextImage = 0   // images already saved, so a held batch doesn't repeat them
+    val title: String get() {
+        val host = Errors.hostLabel(url)
+        return when {
+            images != null -> "${images.size} images  •  $host"
+            count > 1 -> "$count videos  •  $host"
+            else -> host + "  •  " + url.substringAfter("://").substringAfter('/').take(40)
+        } + when (mode) { Mode.SD -> "  (Small)"; Mode.AUDIO -> "  (MP3)"; else -> "" }
+    }
+}
+
+/** What the queue screen shows for each job. */
+data class QView(val id: Long, val title: String, val status: String, val progress: Float,
+                 val held: Boolean, val running: Boolean)
+
+enum class Stop { CANCEL, HOLD }
 enum class Phase { IDLE, BUSY, DONE, FAILED, CANCELLED }
 
 data class DlState(
@@ -64,6 +84,7 @@ class DownloadService : Service() {
         private const val ACTION_START = "start"
         private const val ACTION_CANCEL = "cancel"
         private const val ACTION_IMAGES = "images"
+        private const val ACTION_KICK = "kick"
         private const val PROCESS_ID = "vd"
 
         private val _state = MutableStateFlow(DlState())
@@ -83,8 +104,82 @@ class DownloadService : Service() {
                 .setAction(ACTION_IMAGES))
         }
 
+        /** Cancels only the video downloading right now; the queue carries on. */
         fun cancel(ctx: Context) {
             ctx.startService(Intent(ctx, DownloadService::class.java).setAction(ACTION_CANCEL))
+        }
+
+        // ---- queue (lives here so held jobs survive while the service is stopped) ----
+        private val lock = Any()
+        internal val waiting = ArrayList<Task>()
+        @Volatile internal var running: Task? = null
+        @Volatile internal var stop: Stop? = null
+        private val _queue = MutableStateFlow<List<QView>>(emptyList())
+        val queue: StateFlow<List<QView>> = _queue
+
+        internal fun publish() {
+            val list = ArrayList<QView>()
+            running?.let { list += QView(it.id, it.title, it.status.ifEmpty { "Starting…" }, it.progress, false, true) }
+            synchronized(lock) {
+                var n = 0
+                for (t in waiting) {
+                    val st = if (t.held) "On hold" + (if (t.progress > 0) "  •  ${t.progress.toInt()}% done" else "")
+                             else "Waiting  •  #${++n} in line"
+                    list += QView(t.id, t.title, st, t.progress, t.held, false)
+                }
+            }
+            _queue.value = list
+        }
+
+        internal fun waitingCount() = synchronized(lock) { waiting.count { !it.held } }
+
+        fun hold(id: Long) {
+            if (running?.id == id) { stop = Stop.HOLD; killProcess(); return }
+            synchronized(lock) { waiting.find { it.id == id }?.held = true }
+            publish()
+        }
+
+        fun resume(ctx: Context, id: Long) {
+            synchronized(lock) { waiting.find { it.id == id }?.held = false }
+            publish()
+            ContextCompat.startForegroundService(ctx, Intent(ctx, DownloadService::class.java).setAction(ACTION_KICK))
+        }
+
+        fun remove(ctx: Context, id: Long) {
+            if (running?.id == id) { stop = Stop.CANCEL; killProcess(); return }
+            synchronized(lock) { waiting.removeAll { it.id == id } }
+            File(ctx.cacheDir, "dl/$id").deleteRecursively()
+            publish()
+        }
+
+        /** delta -1 = up, +1 = down */
+        fun move(id: Long, delta: Int) {
+            synchronized(lock) {
+                val i = waiting.indexOfFirst { it.id == id }
+                val j = i + delta
+                if (i < 0 || j !in waiting.indices) return
+                java.util.Collections.swap(waiting, i, j)
+            }
+            publish()
+        }
+
+        fun moveTo(from: Int, to: Int) {
+            synchronized(lock) {
+                if (from !in waiting.indices || to !in waiting.indices) return
+                waiting.add(to, waiting.removeAt(from))
+            }
+            publish()
+        }
+
+        fun clearAll(ctx: Context) {
+            synchronized(lock) { waiting.clear() }
+            File(ctx.cacheDir, "dl").deleteRecursively()
+            if (running != null) { stop = Stop.CANCEL; killProcess() }
+            publish()
+        }
+
+        private fun killProcess() {
+            try { YoutubeDL.getInstance().destroyProcessById(PROCESS_ID) } catch (_: Exception) {}
         }
 
         fun clearMessage() {
@@ -93,12 +188,12 @@ class DownloadService : Service() {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val queue = ArrayDeque<Task>()
     private var worker: Job? = null
-    @Volatile private var cancelled = false
+    private val cancelled get() = stop != null
     private var wakeLock: PowerManager.WakeLock? = null
     private var lastNotify = 0L
     private lateinit var nm: NotificationManager
+    @Volatile private var curId = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -113,7 +208,13 @@ class DownloadService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_CANCEL -> { cancelAll(); return START_NOT_STICKY }
+            ACTION_CANCEL -> { running?.let { remove(this, it.id) }; return START_NOT_STICKY }
+            ACTION_KICK -> {
+                if (worker?.isActive != true && waitingCount() > 0) {
+                    goForeground(progressNotif("Starting…", -1f))
+                    worker = scope.launch { runQueue() }
+                } else if (worker?.isActive != true) stopSelf()
+            }
             ACTION_START -> {
                 val url = intent.getStringExtra("url") ?: return START_NOT_STICKY
                 val mode = Mode.valueOf(intent.getStringExtra("mode") ?: Mode.HD.name)
@@ -132,9 +233,10 @@ class DownloadService : Service() {
     }
 
     private fun enqueue(t: Task) {
-        synchronized(queue) { queue.addLast(t) }
+        synchronized(lock) { waiting.add(t) }
+        publish()
         if (worker?.isActive == true) {
-            _state.value = _state.value.copy(queued = queue.size)
+            _state.value = _state.value.copy(queued = waitingCount())
         } else {
             worker = scope.launch { runQueue() }
         }
@@ -149,9 +251,24 @@ class DownloadService : Service() {
         wakeLock?.acquire(3 * 60 * 60 * 1000L)
         try {
             while (true) {
-                val next = synchronized(queue) { queue.removeFirstOrNull() } ?: break
-                cancelled = false
+                val next = synchronized(lock) {
+                    waiting.firstOrNull { !it.held }?.also { waiting.remove(it) }
+                } ?: break
+                stop = null
+                running = next; curId = next.id; publish()
                 if (next.images != null) runImages(next) else runOne(next.url, next.mode, next.items, next.count)
+                running = null
+                when (stop) {
+                    Stop.HOLD -> {        // put it back at the front, paused; partial file is kept
+                        next.held = true; next.status = ""
+                        synchronized(lock) { waiting.add(0, next) }
+                        _state.value = DlState(Phase.CANCELLED, "Download on hold — resume it from the queue.")
+                    }
+                    Stop.CANCEL -> File(cacheDir, "dl/${next.id}").deleteRecursively()
+                    null -> {}
+                }
+                stop = null
+                publish()
             }
         } finally {
             wakeLock?.let { if (it.isHeld) it.release() }
@@ -164,10 +281,12 @@ class DownloadService : Service() {
         val site = Site.fromUrl(url)          // null = any other website
         val label = site?.label ?: Errors.hostLabel(url)
         fun busy(text: String, p: Float = -1f) {
-            _state.value = DlState(Phase.BUSY, text, p, site, null, url, mode, queued = queue.size)
+            _state.value = DlState(Phase.BUSY, text, p, site, null, url, mode, queued = waitingCount())
+            running?.let { it.status = text; if (p >= 0) it.progress = p }
             val now = System.currentTimeMillis()
             if (now - lastNotify > 700 || p < 0) {
                 lastNotify = now
+                publish()
                 nm.notify(NOTIF_ID, progressNotif(text, p))
             }
         }
@@ -187,7 +306,9 @@ class DownloadService : Service() {
         } }
 
         if (cancelled) {
-            _state.value = DlState(Phase.CANCELLED, "Download cancelled.", lastUrl = url, lastMode = mode)
+            _state.value = DlState(Phase.CANCELLED,
+                if (stop == Stop.HOLD) "Download on hold — resume it from the queue." else "Download cancelled.",
+                lastUrl = url, lastMode = mode)
             return
         }
         result.onSuccess { (uri, names) ->
@@ -197,7 +318,7 @@ class DownloadService : Service() {
             val title = if (names.size > 1) "✓ ${names.size} $label videos saved" else "✓ $label video saved"
             val detail = if (names.size > 1) names.take(5).joinToString("\n") + (if (names.size > 5) "\n…" else "") else names.first()
             _state.value = DlState(Phase.DONE, "$title\n$detail\n($where)",
-                100f, site, null, url, mode, uri, mime, queue.size)
+                100f, site, null, url, mode, uri, mime, waitingCount())
             doneNotif(title, if (names.size > 1) "Tap to open" else names.first(), uri, image = names.size > 1)
         }.onFailure { t ->
             val needsLogin = site != null &&
@@ -211,12 +332,15 @@ class DownloadService : Service() {
         val label = Errors.hostLabel(t.referer)
         var ok = 0
         var lastUri: android.net.Uri? = null
+        ok = t.nextImage
         imgs.forEachIndexed { i, img ->
-            if (cancelled) return@forEachIndexed
+            if (cancelled || i < t.nextImage) return@forEachIndexed
             val text = "Saving images… ${i + 1} of ${imgs.size}"
-            _state.value = DlState(Phase.BUSY, text, i * 100f / imgs.size, null, null, t.url, Mode.HD, queued = queue.size)
+            _state.value = DlState(Phase.BUSY, text, i * 100f / imgs.size, null, null, t.url, Mode.HD, queued = waitingCount())
             nm.notify(NOTIF_ID, progressNotif(text, i * 100f / imgs.size))
+            running?.let { it.status = text; it.progress = i * 100f / imgs.size }; publish()
             try { lastUri = Images.downloadOne(this, img, t.referer, t.ua, i); ok++ } catch (_: Exception) { }
+            if (!cancelled) t.nextImage = i + 1
         }
         if (cancelled) {
             _state.value = DlState(Phase.CANCELLED, "Cancelled — $ok image(s) saved.")
@@ -228,12 +352,12 @@ class DownloadService : Service() {
             "\n(Pictures/$FOLDER)"
         _state.value = DlState(if (ok > 0) Phase.DONE else Phase.FAILED,
             if (ok > 0) msg else "Couldn't download these images. The site may block downloads.",
-            100f, null, null, t.url, Mode.HD, lastUri, "image/*", queue.size)
+            100f, null, null, t.url, Mode.HD, lastUri, "image/*", waitingCount())
         if (ok > 0) lastUri?.let { doneNotif("✓ $ok image(s) saved", label, it, image = true) }
     }
 
     private fun finishFailed(url: String, mode: Mode, site: Site?, label: String, msg: String, loginSite: Site?) {
-        _state.value = DlState(Phase.FAILED, msg, -1f, site, loginSite, url, mode, queued = queue.size)
+        _state.value = DlState(Phase.FAILED, msg, -1f, site, loginSite, url, mode, queued = waitingCount())
         val open = PendingIntent.getActivity(this, 2,
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE)
@@ -245,17 +369,6 @@ class DownloadService : Service() {
             .setContentIntent(open).setAutoCancel(true).build())
     }
 
-    private fun cancelAll() {
-        cancelled = true
-        synchronized(queue) { queue.clear() }
-        try { YoutubeDL.getInstance().destroyProcessById(PROCESS_ID) } catch (_: Exception) {}
-        _state.value = DlState(Phase.CANCELLED, "Download cancelled.",
-            lastUrl = _state.value.lastUrl, lastMode = _state.value.lastMode)
-        if (worker?.isActive != true) {
-            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-            stopSelf()
-        }
-    }
 
     override fun onDestroy() {
         scope.cancel()
@@ -266,12 +379,12 @@ class DownloadService : Service() {
     // ---- notifications ----
     private fun progressNotif(text: String, p: Float): android.app.Notification {
         val open = PendingIntent.getActivity(this, 0,
-            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            Intent(this, QueueActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE)
         val cancel = PendingIntent.getService(this, 1,
             Intent(this, DownloadService::class.java).setAction(ACTION_CANCEL),
             PendingIntent.FLAG_IMMUTABLE)
-        val q = queue.size
+        val q = waitingCount()
         return NotificationCompat.Builder(this, CH_PROGRESS)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(if (q > 0) "Downloading video (+$q in queue)" else "Downloading video")
@@ -296,7 +409,8 @@ class DownloadService : Service() {
     // ---- the actual download ----
     private fun download(url: String, mode: Mode, items: String?, onItem: (Int) -> Unit,
                          onProgress: (Float, Long) -> Unit): Pair<Uri, List<String>> {
-        val tmp = File(cacheDir, "dl").apply { deleteRecursively(); mkdirs() }
+        // One folder per job, kept while on hold so the download continues where it stopped
+        val tmp = File(cacheDir, "dl/$curId").apply { mkdirs() }
         val req = YoutubeDLRequest(url).apply {
             addOption("-o", "${tmp.absolutePath}/%(title).60B [%(id)s]_%(autonumber)s.%(ext)s")
             addOption("--no-mtime")
@@ -329,7 +443,7 @@ class DownloadService : Service() {
             ?.sortedBy { it.name }
             .orEmpty()
         // With several videos, keep whatever succeeded; otherwise report the real error
-        if (files.isEmpty()) throw err ?: IllegalStateException("No file was created")
+        if (files.isEmpty()) { tmp.deleteRecursively(); throw err ?: IllegalStateException("No file was created") }
         var last: Uri? = null
         for (f in files) last = saveToMediaStore(f, mode == Mode.AUDIO)
         tmp.deleteRecursively()

@@ -53,6 +53,7 @@ class MainActivity : AppCompatActivity() {
         b.btnDownload.setOnClickListener { startDownload() }
         b.btnCancel.setOnClickListener { DownloadService.cancel(this) }
         b.btnImages.setOnClickListener { grabImages() }
+        b.btnQueue.setOnClickListener { startActivity(Intent(this, QueueActivity::class.java)) }
         b.btnOpen.setOnClickListener { current.savedUri?.let { open(it) } }
         b.btnShare.setOnClickListener { shareSaved() }
 
@@ -64,6 +65,11 @@ class MainActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch { DownloadService.queue.collect { q ->
+                    val held = q.count { it.held }
+                    b.btnQueue.visibility = if (q.isEmpty()) View.GONE else View.VISIBLE
+                    b.btnQueue.text = "Download queue (${q.size})" + if (held > 0) "  •  $held on hold" else ""
+                } }
                 DownloadService.state.collect { render(it) }
             }
         }
