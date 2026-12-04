@@ -350,7 +350,8 @@ object Errors {
     /** X returns "no video" for 18+/sensitive posts when not logged in. */
     fun hiddenOnX(t: Throwable): Boolean {
         val m = (t.message ?: "").lowercase()
-        return "no video" in m || "nsfw" in m || "sensitive" in m || "age-restricted" in m
+        return "no video" in m || "nsfw" in m || "sensitive" in m || "age-restricted" in m ||
+            "unavailable" in m || "not available" in m || "suspended" in m
     }
 
     /** "https://www.dailymotion.com/video/x" → "dailymotion.com" */
