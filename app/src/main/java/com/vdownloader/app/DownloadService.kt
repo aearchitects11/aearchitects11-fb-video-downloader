@@ -135,8 +135,8 @@ class DownloadService : Service() {
     }
 
     private suspend fun runOne(url: String, mode: Mode) {
-        val site = Site.fromUrl(url) ?: return
-        val label = site.label
+        val site = Site.fromUrl(url)          // null = any other website
+        val label = site?.label ?: Errors.hostLabel(url)
         fun busy(text: String, p: Float = -1f) {
             _state.value = DlState(Phase.BUSY, text, p, site, null, url, mode, queued = queue.size)
             val now = System.currentTimeMillis()
@@ -149,7 +149,7 @@ class DownloadService : Service() {
         busy("Getting ready…")
         val initError = App.engineReady.await()
         if (initError != null) {
-            finishFailed(url, mode, site, "Downloader failed to start: $initError", null); return
+            finishFailed(url, mode, site, label, "Downloader failed to start: $initError", null); return
         }
 
         busy("Finding $label video…")
@@ -170,19 +170,20 @@ class DownloadService : Service() {
                 100f, site, null, url, mode, uri, mime, queue.size)
             doneNotif("✓ $label video saved", name, uri)
         }.onFailure { t ->
-            val needsLogin = Errors.isLoginError(t) || (site == Site.X && Errors.hiddenOnX(t))
-            finishFailed(url, mode, site, Errors.friendly(t, label), if (needsLogin) site else null)
+            val needsLogin = site != null &&
+                (Errors.isLoginError(t) || (site == Site.X && Errors.hiddenOnX(t)))
+            finishFailed(url, mode, site, label, Errors.friendly(t, label, site != null), if (needsLogin) site else null)
         }
     }
 
-    private fun finishFailed(url: String, mode: Mode, site: Site, msg: String, loginSite: Site?) {
+    private fun finishFailed(url: String, mode: Mode, site: Site?, label: String, msg: String, loginSite: Site?) {
         _state.value = DlState(Phase.FAILED, msg, -1f, site, loginSite, url, mode, queued = queue.size)
         val open = PendingIntent.getActivity(this, 2,
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE)
         nm.notify(System.currentTimeMillis().toInt(), NotificationCompat.Builder(this, CH_DONE)
             .setSmallIcon(android.R.drawable.stat_notify_error)
-            .setContentTitle("${site.label} download failed")
+            .setContentTitle("$label download failed")
             .setContentText(msg.lines().first())
             .setStyle(NotificationCompat.BigTextStyle().bigText(msg))
             .setContentIntent(open).setAutoCancel(true).build())
@@ -303,9 +304,19 @@ object Errors {
         return "no video" in m || "nsfw" in m || "sensitive" in m || "age-restricted" in m
     }
 
-    fun friendly(t: Throwable, platform: String): String {
+    /** "https://www.dailymotion.com/video/x" → "dailymotion.com" */
+    fun hostLabel(url: String): String =
+        (runCatching { java.net.URI(url).host }.getOrNull() ?: "Website").removePrefix("www.").removePrefix("m.")
+
+    fun friendly(t: Throwable, platform: String, knownSite: Boolean = true): String {
         val msg = (t.message ?: "").lowercase()
         return when {
+            !knownSite && ("unsupported url" in msg || "no video" in msg || "no media" in msg) ->
+                "No downloadable video found on this page. Open the video itself and share/copy that link, or the site may protect its videos (e.g. Netflix, paid streaming)."
+            !knownSite && ("drm" in msg) ->
+                "This video is DRM-protected (paid streaming), so it can't be downloaded."
+            !knownSite && ("login" in msg || "sign in" in msg || "cookies" in msg || "private" in msg) ->
+                "$platform requires you to be signed in to watch this video, so it can't be downloaded."
             platform == "X" && hiddenOnX(t) && !Cookies.isLoggedIn(Site.X) ->
                 "X hides this video (18+ / sensitive post). Log in to X with the button below, then it will download."
             platform == "X" && hiddenOnX(t) ->

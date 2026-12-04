@@ -33,14 +33,14 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:layout_marginBottom="28dp"
-            android:text="In Facebook, Instagram, TikTok or X, tap Share on a video and choose Video Downloader — or paste the link here."
+            android:text="Works with YouTube, Facebook, Instagram, TikTok, X and 1,000+ other websites. Tap Share on any video and choose Video Downloader — or paste the link here."
             android:textColor="@color/text_secondary"
             android:textSize="14sp" />
 
         <com.google.android.material.textfield.TextInputLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:hint="FB / Insta / TikTok / X link"
+            android:hint="Video link (any website)"
             app:boxStrokeColor="@color/accent"
             app:hintTextColor="@color/accent"
             app:endIconMode="clear_text"

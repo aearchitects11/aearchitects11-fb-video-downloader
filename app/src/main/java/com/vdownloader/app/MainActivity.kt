@@ -93,7 +93,6 @@ class MainActivity : AppCompatActivity() {
     private fun startDownload() {
         val url = urlRegex.find(b.inputUrl.text.toString().trim())?.value
         if (url == null) { showStatus("Paste a video link first.", error = true); return }
-        if (Site.fromUrl(url) == null) { showStatus("Only Facebook, Instagram, TikTok and X links are supported.", error = true); return }
         val mode = when (b.qualityGroup.checkedButtonId) {
             R.id.optSd -> Mode.SD
             R.id.optAudio -> Mode.AUDIO

@@ -1,10 +1,12 @@
 # Video Downloader
 
-Android app to save videos from Facebook, Instagram, TikTok and X.
+Universal video downloader for Android — YouTube, Facebook, Instagram, TikTok, X, Vimeo, Dailymotion, Reddit and 1,000+ other sites (powered by yt-dlp).
 
-- Share a video to **Video Downloader**, or paste the link
+- Share a video to **Video Downloader**, or paste any link
 - HD / Small / MP3
-- **Accounts / Login**: log in once inside the app so Instagram (and private/age-restricted posts) work
+- Downloads continue in the background, with a notification and queue
+- **Accounts / Login** for Facebook, Instagram, TikTok and X when a post needs it
+- **My Downloads** list with built-in player
 - Saves to `Movies/Video Downloader` (MP3 → `Music/Video Downloader`)
 
 APK: Actions tab → latest run → **Video-Downloader-APK**. Android 10+.
