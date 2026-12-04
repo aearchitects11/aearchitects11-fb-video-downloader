@@ -11,6 +11,7 @@
     <!-- Only needed to list downloads saved before a reinstall -->
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
 
     <application
@@ -56,5 +57,12 @@
             android:name=".DownloadService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <activity
+            android:name=".ImageGrabActivity"
+            android:exported="false" />
+        <activity
+            android:name=".ImagePickActivity"
+            android:exported="false"
+            android:screenOrientation="portrait" />
     </application>
 </manifest>

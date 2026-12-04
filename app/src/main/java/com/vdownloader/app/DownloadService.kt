@@ -30,6 +30,10 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 enum class Mode { HD, SD, AUDIO }
+
+/** One queued job: a video link, or a batch of images. */
+data class Task(val url: String, val mode: Mode, val images: List<Img>? = null,
+                val referer: String = "", val ua: String = "")
 enum class Phase { IDLE, BUSY, DONE, FAILED, CANCELLED }
 
 data class DlState(
@@ -58,6 +62,7 @@ class DownloadService : Service() {
         private const val NOTIF_ID = 1
         private const val ACTION_START = "start"
         private const val ACTION_CANCEL = "cancel"
+        private const val ACTION_IMAGES = "images"
         private const val PROCESS_ID = "vd"
 
         private val _state = MutableStateFlow(DlState())
@@ -66,6 +71,14 @@ class DownloadService : Service() {
         fun start(ctx: Context, url: String, mode: Mode) {
             ContextCompat.startForegroundService(ctx, Intent(ctx, DownloadService::class.java)
                 .setAction(ACTION_START).putExtra("url", url).putExtra("mode", mode.name))
+        }
+
+        private var pendingImages: Task? = null
+
+        fun startImages(ctx: Context, imgs: List<Img>, referer: String, ua: String) {
+            pendingImages = Task(referer, Mode.HD, imgs, referer, ua)
+            ContextCompat.startForegroundService(ctx, Intent(ctx, DownloadService::class.java)
+                .setAction(ACTION_IMAGES))
         }
 
         fun cancel(ctx: Context) {
@@ -78,7 +91,7 @@ class DownloadService : Service() {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val queue = ArrayDeque<Pair<String, Mode>>()
+    private val queue = ArrayDeque<Task>()
     private var worker: Job? = null
     @Volatile private var cancelled = false
     private var wakeLock: PowerManager.WakeLock? = null
@@ -103,15 +116,25 @@ class DownloadService : Service() {
                 val url = intent.getStringExtra("url") ?: return START_NOT_STICKY
                 val mode = Mode.valueOf(intent.getStringExtra("mode") ?: Mode.HD.name)
                 goForeground(progressNotif("Starting…", -1f))
-                synchronized(queue) { queue.addLast(url to mode) }
-                if (worker?.isActive == true) {
-                    _state.value = _state.value.copy(queued = queue.size)
-                } else {
-                    worker = scope.launch { runQueue() }
-                }
+                enqueue(Task(url, mode))
+            }
+            ACTION_IMAGES -> {
+                val t = pendingImages ?: return START_NOT_STICKY
+                pendingImages = null
+                goForeground(progressNotif("Starting…", -1f))
+                enqueue(t)
             }
         }
         return START_NOT_STICKY
+    }
+
+    private fun enqueue(t: Task) {
+        synchronized(queue) { queue.addLast(t) }
+        if (worker?.isActive == true) {
+            _state.value = _state.value.copy(queued = queue.size)
+        } else {
+            worker = scope.launch { runQueue() }
+        }
     }
 
     private fun goForeground(n: android.app.Notification) {
@@ -125,7 +148,7 @@ class DownloadService : Service() {
             while (true) {
                 val next = synchronized(queue) { queue.removeFirstOrNull() } ?: break
                 cancelled = false
-                runOne(next.first, next.second)
+                if (next.images != null) runImages(next) else runOne(next.url, next.mode)
             }
         } finally {
             wakeLock?.let { if (it.isHeld) it.release() }
@@ -174,6 +197,32 @@ class DownloadService : Service() {
                 (Errors.isLoginError(t) || (site == Site.X && Errors.hiddenOnX(t)))
             finishFailed(url, mode, site, label, Errors.friendly(t, label, site != null), if (needsLogin) site else null)
         }
+    }
+
+    private fun runImages(t: Task) {
+        val imgs = t.images ?: return
+        val label = Errors.hostLabel(t.referer)
+        var ok = 0
+        var lastUri: android.net.Uri? = null
+        imgs.forEachIndexed { i, img ->
+            if (cancelled) return@forEachIndexed
+            val text = "Saving images… ${i + 1} of ${imgs.size}"
+            _state.value = DlState(Phase.BUSY, text, i * 100f / imgs.size, null, null, t.url, Mode.HD, queued = queue.size)
+            nm.notify(NOTIF_ID, progressNotif(text, i * 100f / imgs.size))
+            try { lastUri = Images.downloadOne(this, img, t.referer, t.ua, i); ok++ } catch (_: Exception) { }
+        }
+        if (cancelled) {
+            _state.value = DlState(Phase.CANCELLED, "Cancelled — $ok image(s) saved.")
+            return
+        }
+        val failed = imgs.size - ok
+        val msg = "✓ $ok image(s) saved from $label" +
+            (if (failed > 0) "\n$failed could not be downloaded" else "") +
+            "\n(Pictures/$FOLDER)"
+        _state.value = DlState(if (ok > 0) Phase.DONE else Phase.FAILED,
+            if (ok > 0) msg else "Couldn't download these images. The site may block downloads.",
+            100f, null, null, t.url, Mode.HD, lastUri, "image/*", queue.size)
+        if (ok > 0) lastUri?.let { doneNotif("✓ $ok image(s) saved", label, it, image = true) }
     }
 
     private fun finishFailed(url: String, mode: Mode, site: Site?, label: String, msg: String, loginSite: Site?) {
@@ -227,10 +276,10 @@ class DownloadService : Service() {
             .build()
     }
 
-    private fun doneNotif(title: String, name: String, uri: Uri) {
-        val play = PendingIntent.getActivity(this, uri.hashCode(),
-            Intent(this, PlayerActivity::class.java).setData(uri),
-            PendingIntent.FLAG_IMMUTABLE)
+    private fun doneNotif(title: String, name: String, uri: Uri, image: Boolean = false) {
+        val target = if (image) Intent(this, DownloadsActivity::class.java)
+            else Intent(this, PlayerActivity::class.java).setData(uri)
+        val play = PendingIntent.getActivity(this, uri.hashCode(), target, PendingIntent.FLAG_IMMUTABLE)
         nm.notify(uri.hashCode(), NotificationCompat.Builder(this, CH_DONE)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setContentTitle(title).setContentText(name)

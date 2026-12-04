@@ -50,7 +50,8 @@ class MainActivity : AppCompatActivity() {
         b.btnLoginFix.setOnClickListener { current.loginSite?.let { openLogin(it) } }
         b.btnDownload.setOnClickListener { startDownload() }
         b.btnCancel.setOnClickListener { DownloadService.cancel(this) }
-        b.btnOpen.setOnClickListener { current.savedUri?.let { startActivity(Intent(this, PlayerActivity::class.java).setData(it)) } }
+        b.btnImages.setOnClickListener { grabImages() }
+        b.btnOpen.setOnClickListener { current.savedUri?.let { open(it) } }
         b.btnShare.setOnClickListener { shareSaved() }
 
         // Progress notification needs this on Android 13+
@@ -104,6 +105,13 @@ class MainActivity : AppCompatActivity() {
         if (wasBusy) showStatus("Added to queue — it will download after the current one.")
     }
 
+    private fun grabImages() {
+        val url = urlRegex.find(b.inputUrl.text.toString().trim())?.value
+            ?: current.lastUrl?.takeIf { current.phase == Phase.FAILED }
+        if (url == null) { showStatus("Paste a link first.", error = true); return }
+        startActivity(Intent(this, ImageGrabActivity::class.java).putExtra("url", url))
+    }
+
     private fun render(s: DlState) {
         current = s
         val busy = s.phase == Phase.BUSY
@@ -150,6 +158,11 @@ class MainActivity : AppCompatActivity() {
             }
             .setNegativeButton("Close", null)
             .show()
+    }
+
+    private fun open(uri: android.net.Uri) {
+        if (current.savedMime.startsWith("image")) startActivity(Intent(this, DownloadsActivity::class.java))
+        else startActivity(Intent(this, PlayerActivity::class.java).setData(uri))
     }
 
     private fun shareSaved() {

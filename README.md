@@ -7,6 +7,7 @@ Universal video downloader for Android — YouTube, Facebook, Instagram, TikTok,
 - Downloads continue in the background, with a notification and queue
 - **Accounts / Login** for Facebook, Instagram, TikTok and X when a post needs it
 - **My Downloads** list with built-in player
+- **Get images**: find every image on any page, pick all or some, save in HD
 - Saves to `Movies/Video Downloader` (MP3 → `Music/Video Downloader`)
 
 APK: Actions tab → latest run → **Video-Downloader-APK**. Android 10+.

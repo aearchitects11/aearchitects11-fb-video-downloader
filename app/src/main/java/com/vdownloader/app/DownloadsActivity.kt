@@ -34,6 +34,7 @@ import kotlinx.coroutines.withContext
 data class Item(
     val uri: Uri, val name: String, val mime: String,
     val size: Long, val durationMs: Long, val addedSec: Long, val audio: Boolean,
+    val image: Boolean = false,
 )
 
 class DownloadsActivity : AppCompatActivity() {
@@ -59,7 +60,7 @@ class DownloadsActivity : AppCompatActivity() {
         b.list.adapter = adapter
 
         val perms = if (Build.VERSION.SDK_INT >= 33)
-            arrayOf(Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_AUDIO)
+            arrayOf(Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_AUDIO, Manifest.permission.READ_MEDIA_IMAGES)
         else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
         val missing = perms.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
@@ -74,7 +75,7 @@ class DownloadsActivity : AppCompatActivity() {
 
     private fun load() {
         lifecycleScope.launch {
-            val items = withContext(Dispatchers.IO) { query(false) + query(true) }
+            val items = withContext(Dispatchers.IO) { query(false) + query(true) + queryImages() }
                 .sortedByDescending { it.addedSec }
             adapter.items = items.toMutableList()
             adapter.notifyDataSetChanged()
@@ -87,6 +88,20 @@ class DownloadsActivity : AppCompatActivity() {
         b.empty.visibility = if (n == 0) android.view.View.VISIBLE else android.view.View.GONE
         val total = adapter.items.sumOf { it.size }
         b.count.text = if (n == 0) "" else "$n files  •  ${Formatter.formatShortFileSize(this, total)}"
+    }
+
+    private fun queryImages(): List<Item> {
+        val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+        val proj = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.MIME_TYPE, MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.DATE_ADDED)
+        val out = ArrayList<Item>()
+        contentResolver.query(collection, proj, "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
+            arrayOf("Pictures/${MainActivity.FOLDER}%"), null)?.use { c ->
+            while (c.moveToNext()) out += Item(ContentUris.withAppendedId(collection, c.getLong(0)),
+                c.getString(1) ?: "image", c.getString(2) ?: "image/jpeg", c.getLong(3), 0, c.getLong(4),
+                audio = false, image = true)
+        }
+        return out
     }
 
     private fun query(audio: Boolean): List<Item> {
@@ -128,8 +143,14 @@ class DownloadsActivity : AppCompatActivity() {
         else "%d:%02d".format(s / 60, s % 60)
     }
 
-    private fun play(item: Item) =
-        startActivity(Intent(this, PlayerActivity::class.java).setData(item.uri))
+    private fun play(item: Item) {
+        if (item.image) {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(item.uri, item.mime)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+            } catch (_: Exception) { Toast.makeText(this, "No image viewer found", Toast.LENGTH_SHORT).show() }
+        } else startActivity(Intent(this, PlayerActivity::class.java).setData(item.uri))
+    }
 
     private fun share(item: Item) {
         val send = Intent(Intent.ACTION_SEND).setType(item.mime)
@@ -182,7 +203,7 @@ class DownloadsActivity : AppCompatActivity() {
             val it = items[pos]
             h.v.title.text = it.name
             val ago = DateUtils.getRelativeTimeSpanString(it.addedSec * 1000)
-            h.v.meta.text = (if (it.audio) "MP3  •  " else "") +
+            h.v.meta.text = (if (it.audio) "MP3  •  " else if (it.image) "Image  •  " else "") +
                 "${Formatter.formatShortFileSize(this@DownloadsActivity, it.size)}  •  $ago"
             h.v.duration.text = fmtDuration(it.durationMs)
             h.v.duration.visibility = if (it.durationMs > 0) android.view.View.VISIBLE else android.view.View.GONE
@@ -202,9 +223,9 @@ class DownloadsActivity : AppCompatActivity() {
             h.v.root.setOnClickListener { _ -> play(it) }
             h.v.more.setOnClickListener { anchor ->
                 PopupMenu(this@DownloadsActivity, anchor).apply {
-                    menu.add("Play"); menu.add("Share"); menu.add("Delete")
+                    menu.add(if (it.image) "Open" else "Play"); menu.add("Share"); menu.add("Delete")
                     setOnMenuItemClickListener { m ->
-                        when (m.title) { "Play" -> play(it); "Share" -> share(it); else -> confirmDelete(it) }
+                        when (m.title) { "Play", "Open" -> play(it); "Share" -> share(it); else -> confirmDelete(it) }
                         true
                     }
                 }.show()
