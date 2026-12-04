@@ -15,7 +15,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.vdownloader.app.databinding.ActivityMainBinding
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
 
@@ -100,9 +102,26 @@ class MainActivity : AppCompatActivity() {
             else -> Mode.HD
         }
         val wasBusy = current.phase == Phase.BUSY
-        DownloadService.start(this, url, mode)
-        b.inputUrl.setText("")
-        if (wasBusy) showStatus("Added to queue — it will download after the current one.")
+        b.btnDownload.isEnabled = false
+        if (!wasBusy) { b.progress.visibility = View.VISIBLE; b.progress.isIndeterminate = true }
+        showStatus("Checking link…")
+        lifecycleScope.launch {
+            // Find out if the link holds several videos (multi-video post, carousel, playlist)
+            val entries = withContext(Dispatchers.IO) {
+                if (App.engineReady.await() != null) emptyList()
+                else runCatching { VideoProbe.list(url, cacheDir) }.getOrDefault(emptyList())
+            }
+            b.btnDownload.isEnabled = true
+            if (entries.size > 1) {
+                VideoPick.url = url; VideoPick.mode = mode; VideoPick.entries = entries
+                render(current)
+                startActivity(Intent(this@MainActivity, VideoPickActivity::class.java))
+            } else {
+                DownloadService.start(this@MainActivity, url, mode)
+                if (wasBusy) showStatus("Added to queue — it will download after the current one.")
+            }
+            b.inputUrl.setText("")
+        }
     }
 
     private fun grabImages() {

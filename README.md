@@ -4,6 +4,7 @@ Universal video downloader for Android — YouTube, Facebook, Instagram, TikTok,
 
 - Share a video to **Video Downloader**, or paste any link
 - HD / Small / MP3
+- Links with several videos (multi-video posts, carousels, playlists): download all or pick some
 - Downloads continue in the background, with a notification and queue
 - **Accounts / Login** for Facebook, Instagram, TikTok and X when a post needs it
 - **My Downloads** list with built-in player

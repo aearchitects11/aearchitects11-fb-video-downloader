@@ -33,7 +33,8 @@ enum class Mode { HD, SD, AUDIO }
 
 /** One queued job: a video link, or a batch of images. */
 data class Task(val url: String, val mode: Mode, val images: List<Img>? = null,
-                val referer: String = "", val ua: String = "")
+                val referer: String = "", val ua: String = "",
+                val items: String? = null, val count: Int = 1)   // items = "1,3,4" for multi-video links
 enum class Phase { IDLE, BUSY, DONE, FAILED, CANCELLED }
 
 data class DlState(
@@ -68,9 +69,10 @@ class DownloadService : Service() {
         private val _state = MutableStateFlow(DlState())
         val state: StateFlow<DlState> = _state
 
-        fun start(ctx: Context, url: String, mode: Mode) {
+        fun start(ctx: Context, url: String, mode: Mode, items: String? = null, count: Int = 1) {
             ContextCompat.startForegroundService(ctx, Intent(ctx, DownloadService::class.java)
-                .setAction(ACTION_START).putExtra("url", url).putExtra("mode", mode.name))
+                .setAction(ACTION_START).putExtra("url", url).putExtra("mode", mode.name)
+                .putExtra("items", items).putExtra("count", count))
         }
 
         private var pendingImages: Task? = null
@@ -116,7 +118,8 @@ class DownloadService : Service() {
                 val url = intent.getStringExtra("url") ?: return START_NOT_STICKY
                 val mode = Mode.valueOf(intent.getStringExtra("mode") ?: Mode.HD.name)
                 goForeground(progressNotif("Starting…", -1f))
-                enqueue(Task(url, mode))
+                enqueue(Task(url, mode, items = intent.getStringExtra("items"),
+                    count = intent.getIntExtra("count", 1)))
             }
             ACTION_IMAGES -> {
                 val t = pendingImages ?: return START_NOT_STICKY
@@ -148,7 +151,7 @@ class DownloadService : Service() {
             while (true) {
                 val next = synchronized(queue) { queue.removeFirstOrNull() } ?: break
                 cancelled = false
-                if (next.images != null) runImages(next) else runOne(next.url, next.mode)
+                if (next.images != null) runImages(next) else runOne(next.url, next.mode, next.items, next.count)
             }
         } finally {
             wakeLock?.let { if (it.isHeld) it.release() }
@@ -157,7 +160,7 @@ class DownloadService : Service() {
         }
     }
 
-    private suspend fun runOne(url: String, mode: Mode) {
+    private suspend fun runOne(url: String, mode: Mode, items: String? = null, count: Int = 1) {
         val site = Site.fromUrl(url)          // null = any other website
         val label = site?.label ?: Errors.hostLabel(url)
         fun busy(text: String, p: Float = -1f) {
@@ -175,9 +178,11 @@ class DownloadService : Service() {
             finishFailed(url, mode, site, label, "Downloader failed to start: $initError", null); return
         }
 
-        busy("Finding $label video…")
-        val result = runCatching { download(url, mode) { p, eta ->
-            if (p >= 0) busy("Downloading… ${p.toInt()}%" +
+        busy(if (count > 1) "Finding $count $label videos…" else "Finding $label video…")
+        var cur = 1
+        val result = runCatching { download(url, mode, items, onItem = { cur = it }) { p, eta ->
+            val which = if (count > 1) "Video $cur of $count  •  " else ""
+            if (p >= 0) busy("${which}Downloading… ${p.toInt()}%" +
                 (if (eta > 0) "  •  ${eta}s left" else ""), p)
         } }
 
@@ -185,13 +190,15 @@ class DownloadService : Service() {
             _state.value = DlState(Phase.CANCELLED, "Download cancelled.", lastUrl = url, lastMode = mode)
             return
         }
-        result.onSuccess { (uri, name) ->
+        result.onSuccess { (uri, names) ->
             Cookies.saveAll()
             val mime = if (mode == Mode.AUDIO) "audio/mpeg" else "video/mp4"
             val where = if (mode == Mode.AUDIO) "Music/$FOLDER" else "Movies/$FOLDER"
-            _state.value = DlState(Phase.DONE, "✓ $label video saved\n$name\n($where)",
+            val title = if (names.size > 1) "✓ ${names.size} $label videos saved" else "✓ $label video saved"
+            val detail = if (names.size > 1) names.take(5).joinToString("\n") + (if (names.size > 5) "\n…" else "") else names.first()
+            _state.value = DlState(Phase.DONE, "$title\n$detail\n($where)",
                 100f, site, null, url, mode, uri, mime, queue.size)
-            doneNotif("✓ $label video saved", name, uri)
+            doneNotif(title, if (names.size > 1) "Tap to open" else names.first(), uri, image = names.size > 1)
         }.onFailure { t ->
             val needsLogin = site != null &&
                 (Errors.isLoginError(t) || (site == Site.X && Errors.hiddenOnX(t)))
@@ -287,12 +294,17 @@ class DownloadService : Service() {
     }
 
     // ---- the actual download ----
-    private fun download(url: String, mode: Mode, onProgress: (Float, Long) -> Unit): Pair<Uri, String> {
+    private fun download(url: String, mode: Mode, items: String?, onItem: (Int) -> Unit,
+                         onProgress: (Float, Long) -> Unit): Pair<Uri, List<String>> {
         val tmp = File(cacheDir, "dl").apply { deleteRecursively(); mkdirs() }
         val req = YoutubeDLRequest(url).apply {
-            addOption("-o", "${tmp.absolutePath}/%(title).70B [%(id)s].%(ext)s")
+            addOption("-o", "${tmp.absolutePath}/%(title).60B [%(id)s]_%(autonumber)s.%(ext)s")
             addOption("--no-mtime")
-            addOption("--no-playlist")
+            if (items != null) {
+                addOption("--yes-playlist")
+                addOption("--playlist-items", items)
+                addOption("--ignore-errors")          // one bad video shouldn't stop the rest
+            } else addOption("--no-playlist")
             addOption("--restrict-filenames")
             Cookies.export(File(cacheDir, "auth").apply { mkdirs() })?.let {
                 addOption("--cookies", it.absolutePath)
@@ -303,16 +315,25 @@ class DownloadService : Service() {
                 Mode.AUDIO -> { addOption("-f", "ba/b"); addOption("-x"); addOption("--audio-format", "mp3") }
             }
         }
-        YoutubeDL.getInstance().execute(req, PROCESS_ID) { p, eta, _ -> onProgress(p, eta) }
+        val itemRx = Regex("""Downloading item (\d+) of (\d+)""")
+        val err = runCatching {
+            YoutubeDL.getInstance().execute(req, PROCESS_ID) { p, eta, line ->
+                itemRx.find(line)?.let { onItem(it.groupValues[1].toInt()) }
+                onProgress(p, eta)
+            }
+        }.exceptionOrNull()
         if (cancelled) throw InterruptedException("cancelled")
 
-        val out = tmp.listFiles()
+        val files = tmp.listFiles()
             ?.filter { it.isFile && it.extension.lowercase() in setOf("mp4", "mkv", "webm", "mp3", "m4a") }
-            ?.maxByOrNull { it.length() }
-            ?: throw IllegalStateException("No file was created")
-        val uri = saveToMediaStore(out, mode == Mode.AUDIO)
+            ?.sortedBy { it.name }
+            .orEmpty()
+        // With several videos, keep whatever succeeded; otherwise report the real error
+        if (files.isEmpty()) throw err ?: IllegalStateException("No file was created")
+        var last: Uri? = null
+        for (f in files) last = saveToMediaStore(f, mode == Mode.AUDIO)
         tmp.deleteRecursively()
-        return uri to out.name
+        return last!! to files.map { it.name }
     }
 
     private fun saveToMediaStore(file: File, audio: Boolean): Uri {
