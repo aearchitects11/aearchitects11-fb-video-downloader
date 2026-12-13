@@ -51,6 +51,17 @@ object Sniffer {
    }
   }
  }catch(e){}
+ // Facebook / Instagram / others keep full (video+audio) MP4 links inside page data
+ try{
+  var html=document.documentElement.innerHTML;
+  ['browser_native_hd_url','playable_url_quality_hd','hd_src','browser_native_sd_url','playable_url','sd_src','video_url','contentUrl'].forEach(function(k){
+    var re=new RegExp('"'+k+'"\\s*:\\s*"([^"]+)"','g'), m, n=0;
+    while((m=re.exec(html))&&n<3){ n++;
+      try{ var u=JSON.parse('"'+m[1]+'"'); if(/^https?:/.test(u)) r.u.push(u);}catch(e){} }
+  });
+  var vv=/"video_versions"\s*:\s*\[\s*\{[^\]]*?"url"\s*:\s*"([^"]+)"/.exec(html);
+  if(vv){ try{ r.u.unshift(JSON.parse('"'+vv[1]+'"')); }catch(e){} }
+ }catch(e){}
  document.querySelectorAll('video').forEach(function(v){
    v.muted=true; try{v.play()}catch(e){}
    [v.currentSrc,v.src].forEach(function(s){ if(s&&s.indexOf('blob:')!==0) r.u.push(s); });
@@ -64,7 +75,7 @@ object Sniffer {
     private val mediaRx = Regex(
         """(\.(mp4|m4v|webm|mov|m3u8)(\?|$))|mime_type=video|/video/tos/|videoplayback\?""",
         RegexOption.IGNORE_CASE)
-    private val junkRx = Regex("""(\.(js|css|png|jpe?g|gif|svg|webp|ico|woff2?)(\?|$))|/ads?/|doubleclick""",
+    private val junkRx = Regex("""(\.(js|css|png|jpe?g|gif|svg|webp|ico|woff2?)(\?|$))|/ads?/|doubleclick|bytestart=|byteend=""",
         RegexOption.IGNORE_CASE)
 
     private fun score(u: String): Int = when {

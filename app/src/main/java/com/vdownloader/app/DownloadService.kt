@@ -308,12 +308,18 @@ class DownloadService : Service() {
         // Site blocked the downloader? Try other ways before giving up.
         val firstError = result.exceptionOrNull()
         var fallbackNote = ""
-        if (firstError != null && !cancelled && items == null && Errors.isBlocked(firstError)) {
+        if (firstError != null && !cancelled && items == null &&
+            (Errors.isBlocked(firstError) || Errors.isLoginError(firstError) || Errors.hiddenOnX(firstError))) {
             val prog: (Float) -> Unit = { p -> busy("Downloading… ${p.toInt()}%", p) }
 
             // 1) Hidden browser (desktop mode for TikTok) → catch the real video file
             busy("$label blocked the downloader — trying through the browser…")
-            val found = runCatching { Sniffer.find(this, url, desktop = site == Site.TIKTOK) }.getOrNull()
+            val firstDesktop = site == Site.TIKTOK
+            var found = runCatching { Sniffer.find(this, url, desktop = firstDesktop) }.getOrNull()
+            if (found == null && !cancelled) {
+                busy("Trying $label again in desktop-browser mode…")
+                found = runCatching { Sniffer.find(this, url, desktop = !firstDesktop) }.getOrNull()
+            }
             if (found == null) fallbackNote += "browser: no video found on page"
             else if (!cancelled) {
                 busy("Found the $label video — downloading…")
@@ -608,6 +614,8 @@ object Errors {
                 "This video is DRM-protected (paid streaming), so it can't be downloaded."
             !knownSite && ("login" in msg || "sign in" in msg || "cookies" in msg || "private" in msg) ->
                 "$platform requires you to be signed in to watch this video, so it can't be downloaded."
+            (platform == "Facebook" || platform == "Instagram") && isBlocked(t) ->
+                "$platform blocked this download, and the browser method couldn't get it either. If the post is private, log in with the button below; otherwise try again in a few minutes."
             platform == "TikTok" && isBlocked(t) ->
                 "TikTok blocked this download right now, and the browser method couldn't get it either. Try again in a few minutes, or make sure the video is public (not friends-only or deleted)."
             platform == "X" && hiddenOnX(t) && !Cookies.isLoggedIn(Site.X) ->
