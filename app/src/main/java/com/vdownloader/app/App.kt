@@ -35,7 +35,7 @@ class App : Application() {
             // Sites change often; get the newest yt-dlp before the first download
             // (wait up to 30 s, then carry on with what we have).
             val update = appScope.async {
-                try { YoutubeDL.getInstance().updateYoutubeDL(this@App) }
+                try { YoutubeDL.getInstance().updateYoutubeDL(this@App, YoutubeDL.UpdateChannel.NIGHTLY) }
                 catch (e: Exception) { Log.w("VD", "yt-dlp update skipped: ${e.message}") }
             }
             withTimeoutOrNull(30_000) { update.await() }

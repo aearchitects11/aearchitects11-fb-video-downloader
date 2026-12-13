@@ -299,11 +299,25 @@ class DownloadService : Service() {
 
         busy(if (count > 1) "Finding $count $label videos…" else "Finding $label video…")
         var cur = 1
-        val result = runCatching { download(url, mode, items, onItem = { cur = it }) { p, eta ->
+        var result = runCatching { download(url, mode, items, onItem = { cur = it }) { p, eta ->
             val which = if (count > 1) "Video $cur of $count  •  " else ""
             if (p >= 0) busy("${which}Downloading… ${p.toInt()}%" +
                 (if (eta > 0) "  •  ${eta}s left" else ""), p)
         } }
+
+        // Site blocked the downloader? Try again through the hidden in-app browser.
+        val firstError = result.exceptionOrNull()
+        if (firstError != null && !cancelled && items == null && Errors.isBlocked(firstError)) {
+            busy("$label blocked the downloader — trying through the browser…")
+            val found = runCatching { Sniffer.find(this, url) }.getOrNull()
+            if (found != null && !cancelled) {
+                busy("Found the $label video — downloading…")
+                val retry = runCatching { download(found.mediaUrl, mode, null, onItem = {}, found = found) { p, eta ->
+                    if (p >= 0) busy("Downloading… ${p.toInt()}%" + (if (eta > 0) "  •  ${eta}s left" else ""), p)
+                } }
+                if (retry.isSuccess) result = retry
+            }
+        }
 
         if (cancelled) {
             _state.value = DlState(Phase.CANCELLED,
@@ -408,12 +422,23 @@ class DownloadService : Service() {
 
     // ---- the actual download ----
     private fun download(url: String, mode: Mode, items: String?, onItem: (Int) -> Unit,
+                         found: Found? = null,
                          onProgress: (Float, Long) -> Unit): Pair<Uri, List<String>> {
         // One folder per job, kept while on hold so the download continues where it stopped
         val tmp = File(cacheDir, "dl/$curId").apply { mkdirs() }
         val req = YoutubeDLRequest(url).apply {
             addOption("-o", "${tmp.absolutePath}/%(title).60B [%(id)s]_%(autonumber)s.%(ext)s")
             addOption("--no-mtime")
+            if (found != null) {      // browser fallback: fetch the caught file like the browser did
+                addOption("--add-header", "Referer:${found.pageUrl}")
+                addOption("--add-header", "User-Agent:${found.userAgent}")
+                android.webkit.CookieManager.getInstance().getCookie(found.mediaUrl)
+                    ?.let { addOption("--add-header", "Cookie:$it") }
+                found.title?.let { t ->
+                    val safe = t.replace(Regex("""[\\/:*?"<>|%\n\r]"""), " ").trim().take(60).ifEmpty { "video" }
+                    addOption("-o", "${tmp.absolutePath}/$safe [${curId % 100000}]_%(autonumber)s.%(ext)s")
+                }
+            }
             if (items != null) {
                 addOption("--yes-playlist")
                 addOption("--playlist-items", items)
@@ -475,6 +500,14 @@ class DownloadService : Service() {
 }
 
 object Errors {
+    /** The site refused the downloader itself (not a login problem). */
+    fun isBlocked(t: Throwable): Boolean {
+        val m = (t.message ?: "").lowercase()
+        return listOf("403", "forbidden", "unable to download webpage", "unable to extract",
+            "unsupported url", "429", "too many requests", "blocked", "captcha",
+            "no video formats", "unable to download json", "http error").any { it in m }
+    }
+
     fun isLoginError(t: Throwable): Boolean {
         val m = (t.message ?: "").lowercase()
         return listOf("login", "log in", "cookies", "private", "rate-limit", "rate limit",
@@ -502,6 +535,8 @@ object Errors {
                 "This video is DRM-protected (paid streaming), so it can't be downloaded."
             !knownSite && ("login" in msg || "sign in" in msg || "cookies" in msg || "private" in msg) ->
                 "$platform requires you to be signed in to watch this video, so it can't be downloaded."
+            platform == "TikTok" && isBlocked(t) ->
+                "TikTok blocked this download right now, and the browser method couldn't get it either. Try again in a few minutes, or make sure the video is public (not friends-only or deleted)."
             platform == "X" && hiddenOnX(t) && !Cookies.isLoggedIn(Site.X) ->
                 "X hides this video (18+ / sensitive post). Log in to X with the button below, then it will download."
             platform == "X" && hiddenOnX(t) ->
