@@ -27,6 +27,10 @@ data class Found(val mediaUrl: String, val pageUrl: String, val userAgent: Strin
  */
 object Sniffer {
 
+    /** Desktop Chrome: TikTok & co. serve the full page with the video to this, not an "open the app" wall. */
+    const val DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
     // Reads the video address straight from the page (TikTok data, <video>, og:video)
     private const val JS = """
 (function(){
@@ -69,7 +73,7 @@ object Sniffer {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    suspend fun find(ctx: Context, pageUrl: String, timeoutMs: Long = 25_000): Found? =
+    suspend fun find(ctx: Context, pageUrl: String, desktop: Boolean = false, timeoutMs: Long = 25_000): Found? =
         withContext(Dispatchers.Main) {
             suspendCancellableCoroutine { cont ->
                 val handler = Handler(Looper.getMainLooper())
@@ -84,8 +88,9 @@ object Sniffer {
                     javaScriptEnabled = true
                     domStorageEnabled = true
                     mediaPlaybackRequiresUserGesture = false
-                    userAgentString = WebSettings.getDefaultUserAgent(ctx)
+                    userAgentString = if (desktop) DESKTOP_UA else WebSettings.getDefaultUserAgent(ctx)
                         .replace("; wv", "").replace(Regex("""Version/\S+\s"""), "")
+                    if (desktop) { useWideViewPort = true; loadWithOverviewMode = true }
                 }
                 val ua = web.settings.userAgentString
 
@@ -95,9 +100,10 @@ object Sniffer {
                     handler.removeCallbacksAndMessages(null)
                     val pick = fromPage.firstOrNull()
                         ?: fromNet.distinct().maxByOrNull { score(it) }
+                    val finalPage = web.url?.takeIf { it.startsWith("http") } ?: pageUrl
                     CookieManager.getInstance().flush()
                     web.stopLoading(); web.destroy()
-                    if (cont.isActive) cont.resume(pick?.let { Found(it, pageUrl, ua, title) })
+                    if (cont.isActive) cont.resume(pick?.let { Found(it, finalPage, ua, title) })
                 }
 
                 web.webViewClient = object : WebViewClient() {

@@ -305,17 +305,36 @@ class DownloadService : Service() {
                 (if (eta > 0) "  •  ${eta}s left" else ""), p)
         } }
 
-        // Site blocked the downloader? Try again through the hidden in-app browser.
+        // Site blocked the downloader? Try other ways before giving up.
         val firstError = result.exceptionOrNull()
+        var fallbackNote = ""
         if (firstError != null && !cancelled && items == null && Errors.isBlocked(firstError)) {
+            val prog: (Float) -> Unit = { p -> busy("Downloading… ${p.toInt()}%", p) }
+
+            // 1) Hidden browser (desktop mode for TikTok) → catch the real video file
             busy("$label blocked the downloader — trying through the browser…")
-            val found = runCatching { Sniffer.find(this, url) }.getOrNull()
-            if (found != null && !cancelled) {
+            val found = runCatching { Sniffer.find(this, url, desktop = site == Site.TIKTOK) }.getOrNull()
+            if (found == null) fallbackNote += "browser: no video found on page"
+            else if (!cancelled) {
                 busy("Found the $label video — downloading…")
-                val retry = runCatching { download(found.mediaUrl, mode, null, onItem = {}, found = found) { p, eta ->
-                    if (p >= 0) busy("Downloading… ${p.toInt()}%" + (if (eta > 0) "  •  ${eta}s left" else ""), p)
-                } }
-                if (retry.isSuccess) result = retry
+                val r = runCatching {
+                    if (found.mediaUrl.contains(".m3u8")) download(found.mediaUrl, mode, null, onItem = {}, found = found) { p, _ -> prog(p) }
+                    else fetchDirect(found, prog)
+                }
+                if (r.isSuccess) result = r
+                else fallbackNote += "browser: video found but server refused (" +
+                    (r.exceptionOrNull()?.message ?: "error").take(60) + ")"
+            }
+
+            // 2) TikTok only: public no-watermark service as a last resort
+            if (result.isFailure && !cancelled && site == Site.TIKTOK) {
+                busy("Trying another TikTok source…")
+                val r = runCatching {
+                    val f = tikwm(url) ?: throw java.io.IOException("not available there")
+                    fetchDirect(f, prog)
+                }
+                if (r.isSuccess) result = r
+                else fallbackNote += "; backup source: " + (r.exceptionOrNull()?.message ?: "failed").take(60)
             }
         }
 
@@ -337,7 +356,8 @@ class DownloadService : Service() {
         }.onFailure { t ->
             val needsLogin = site != null &&
                 (Errors.isLoginError(t) || (site == Site.X && Errors.hiddenOnX(t)))
-            finishFailed(url, mode, site, label, Errors.friendly(t, label, site != null), if (needsLogin) site else null)
+            val note = if (fallbackNote.isNotEmpty()) "\n\nDetails: $fallbackNote" else ""
+            finishFailed(url, mode, site, label, Errors.friendly(t, label, site != null) + note, if (needsLogin) site else null)
         }
     }
 
@@ -473,6 +493,59 @@ class DownloadService : Service() {
         for (f in files) last = saveToMediaStore(f, mode == Mode.AUDIO)
         tmp.deleteRecursively()
         return last!! to files.map { it.name }
+    }
+
+    /** Downloads a caught video file the way the browser would (same cookies, agent, referer). */
+    private fun fetchDirect(found: Found, onProgress: (Float) -> Unit): Pair<Uri, List<String>> {
+        val tmp = File(cacheDir, "dl/$curId").apply { mkdirs() }
+        val conn = (java.net.URL(found.mediaUrl).openConnection() as java.net.HttpURLConnection).apply {
+            connectTimeout = 20000; readTimeout = 30000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", found.userAgent)
+            setRequestProperty("Referer", found.pageUrl)
+            setRequestProperty("Accept", "*/*")
+            setRequestProperty("Range", "bytes=0-")
+            android.webkit.CookieManager.getInstance().getCookie(found.mediaUrl)?.let { setRequestProperty("Cookie", it) }
+        }
+        val code = conn.responseCode
+        if (code !in 200..299) { conn.disconnect(); throw java.io.IOException("HTTP $code") }
+        val ct = conn.contentType ?: ""
+        if (ct.startsWith("text") || ct.contains("json")) { conn.disconnect(); throw java.io.IOException("got a page, not a video") }
+        val total = conn.getHeaderField("Content-Length")?.toLongOrNull() ?: -1L
+        val base = (found.title ?: "video").replace(Regex("""[\\/:*?"<>|%\n\r#]"""), " ").trim().take(60).ifEmpty { "video" }
+        val name = "$base [${curId % 100000}].mp4"
+        val f = File(tmp, name)
+        conn.inputStream.use { ins -> f.outputStream().use { os ->
+            val buf = ByteArray(64 * 1024); var done = 0L; var last = 0L
+            while (true) {
+                if (cancelled) throw InterruptedException("cancelled")
+                val n = ins.read(buf); if (n < 0) break
+                os.write(buf, 0, n); done += n
+                if (total > 0 && done - last > 256 * 1024) { last = done; onProgress(done * 100f / total) }
+            }
+        } }
+        conn.disconnect()
+        if (f.length() < 50_000) { f.delete(); throw java.io.IOException("file too small — not a video") }
+        val uri = saveToMediaStore(f, false)
+        tmp.deleteRecursively()
+        return uri to listOf(name)
+    }
+
+    /** TikTok backup: tikwm.com returns the no-watermark video address for a public TikTok link. */
+    private fun tikwm(url: String): Found? {
+        val api = "https://www.tikwm.com/api/?hd=1&url=" + java.net.URLEncoder.encode(url, "UTF-8")
+        val c = (java.net.URL(api).openConnection() as java.net.HttpURLConnection).apply {
+            connectTimeout = 15000; readTimeout = 20000
+            setRequestProperty("User-Agent", Sniffer.DESKTOP_UA)
+        }
+        val body = c.inputStream.bufferedReader().use { it.readText() }
+        val j = org.json.JSONObject(body)
+        if (j.optInt("code", -1) != 0) return null
+        val d = j.optJSONObject("data") ?: return null
+        var p = d.optString("hdplay").ifEmpty { d.optString("play") }
+        if (p.isEmpty()) return null
+        if (p.startsWith("/")) p = "https://www.tikwm.com$p"
+        return Found(p, "https://www.tikwm.com/", Sniffer.DESKTOP_UA, d.optString("title").ifEmpty { null })
     }
 
     private fun saveToMediaStore(file: File, audio: Boolean): Uri {
