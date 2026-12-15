@@ -63,6 +63,9 @@ class MainActivity : AppCompatActivity() {
             notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
 
+        showCrashReportIfAny()
+        DownloadService.resumePending(this)
+
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch { DownloadService.queue.collect { q ->
@@ -111,6 +114,7 @@ class MainActivity : AppCompatActivity() {
         b.btnDownload.isEnabled = false
         if (!wasBusy) { b.progress.visibility = View.VISIBLE; b.progress.isIndeterminate = true }
         showStatus("Checking link…")
+        DownloadService.warmUp(this)   // start the service now, while the app is on screen
         lifecycleScope.launch {
             // Find out if the link holds several videos (multi-video post, carousel, playlist)
             val entries = withContext(Dispatchers.IO) {
@@ -128,6 +132,23 @@ class MainActivity : AppCompatActivity() {
             }
             b.inputUrl.setText("")
         }
+    }
+
+    /** If the app crashed last time, show what happened with a Share button. */
+    private fun showCrashReportIfAny() {
+        val report = CrashLog.read(this) ?: return
+        AlertDialog.Builder(this)
+            .setTitle("The app closed unexpectedly last time")
+            .setMessage("Share this report so the problem can be fixed.\n\n" + report.lines().take(14).joinToString("\n"))
+            .setPositiveButton("Share report") { _, _ ->
+                startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(Intent.EXTRA_SUBJECT, "Video Downloader crash report")
+                    .putExtra(Intent.EXTRA_TEXT, report), "Share report"))
+                CrashLog.clear(this)
+            }
+            .setNegativeButton("Dismiss") { _, _ -> CrashLog.clear(this) }
+            .setCancelable(false)
+            .show()
     }
 
     private fun grabImages() {

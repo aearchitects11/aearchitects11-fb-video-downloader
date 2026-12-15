@@ -85,23 +85,51 @@ class DownloadService : Service() {
         private const val ACTION_CANCEL = "cancel"
         private const val ACTION_IMAGES = "images"
         private const val ACTION_KICK = "kick"
+        private const val ACTION_WARM = "warm"
         private const val PROCESS_ID = "vd"
 
         private val _state = MutableStateFlow(DlState())
         val state: StateFlow<DlState> = _state
 
+        @Volatile private var instance: DownloadService? = null
+        private val main = android.os.Handler(android.os.Looper.getMainLooper())
+
+        /** Adds a job. If the service is already running we hand it over directly (works from background too). */
         fun start(ctx: Context, url: String, mode: Mode, items: String? = null, count: Int = 1) {
-            ContextCompat.startForegroundService(ctx, Intent(ctx, DownloadService::class.java)
-                .setAction(ACTION_START).putExtra("url", url).putExtra("mode", mode.name)
-                .putExtra("items", items).putExtra("count", count))
+            val t = Task(url, mode, items = items, count = count)
+            instance?.let { svc -> main.post { svc.enqueue(t) }; return }
+            synchronized(lock) { waiting.add(t) }; publish()
+            launch(ctx, ACTION_KICK)
         }
 
-        private var pendingImages: Task? = null
+        /** Called while the app is on screen, before slow work (checking a link), so the service is
+         *  already running if the user leaves the app before the download is added. */
+        fun warmUp(ctx: Context) {
+            if (instance == null) launch(ctx, ACTION_WARM)
+        }
+
+        private fun launch(ctx: Context, action: String) {
+            try {
+                ContextCompat.startForegroundService(ctx, Intent(ctx, DownloadService::class.java).setAction(action))
+            } catch (e: Exception) {
+                // Android refuses to start background work while the app isn't visible.
+                // The job stays in the queue and starts next time the app is opened.
+                _state.value = DlState(Phase.FAILED,
+                    "Couldn't start the download in the background. Open the app and it will continue from the queue.")
+                publish()
+            }
+        }
+
+        /** Restart anything still waiting (e.g. after the system stopped the service). */
+        fun resumePending(ctx: Context) {
+            if (instance == null && waitingCount() > 0) launch(ctx, ACTION_KICK)
+        }
 
         fun startImages(ctx: Context, imgs: List<Img>, referer: String, ua: String) {
-            pendingImages = Task(referer, Mode.HD, imgs, referer, ua)
-            ContextCompat.startForegroundService(ctx, Intent(ctx, DownloadService::class.java)
-                .setAction(ACTION_IMAGES))
+            val t = Task(referer, Mode.HD, imgs, referer, ua)
+            instance?.let { svc -> main.post { svc.enqueue(t) }; return }
+            synchronized(lock) { waiting.add(t) }; publish()
+            launch(ctx, ACTION_KICK)
         }
 
         /** Cancels only the video downloading right now; the queue carries on. */
@@ -142,7 +170,8 @@ class DownloadService : Service() {
         fun resume(ctx: Context, id: Long) {
             synchronized(lock) { waiting.find { it.id == id }?.held = false }
             publish()
-            ContextCompat.startForegroundService(ctx, Intent(ctx, DownloadService::class.java).setAction(ACTION_KICK))
+            instance?.let { svc -> main.post { svc.kick() }; return }
+            launch(ctx, ACTION_KICK)
         }
 
         fun remove(ctx: Context, id: Long) {
@@ -199,6 +228,7 @@ class DownloadService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CH_PROGRESS, "Downloading", NotificationManager.IMPORTANCE_LOW))
         nm.createNotificationChannel(NotificationChannel(CH_DONE, "Download complete", NotificationManager.IMPORTANCE_DEFAULT))
@@ -207,32 +237,43 @@ class DownloadService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Every start via startForegroundService must call startForeground quickly, or Android kills the app.
+        if (intent?.action != ACTION_CANCEL) {
+            try { goForeground(progressNotif(if (intent?.action == ACTION_WARM) "Checking link…" else "Starting…", -1f)) }
+            catch (e: Exception) { stopSelf(); return START_NOT_STICKY }
+        }
         when (intent?.action) {
+            ACTION_WARM -> {
+                // Stay alive briefly while the app checks the link; stop if nothing arrives.
+                main.postDelayed({ if (worker?.isActive != true && waitingCount() == 0) shutdown() }, 90_000)
+                return START_NOT_STICKY
+            }
             ACTION_CANCEL -> { running?.let { remove(this, it.id) }; return START_NOT_STICKY }
-            ACTION_KICK -> {
-                if (worker?.isActive != true && waitingCount() > 0) {
-                    goForeground(progressNotif("Starting…", -1f))
-                    worker = scope.launch { runQueue() }
-                } else if (worker?.isActive != true) stopSelf()
-            }
+            ACTION_KICK -> kick()
+            null -> kick()
             ACTION_START -> {
-                val url = intent.getStringExtra("url") ?: return START_NOT_STICKY
-                val mode = Mode.valueOf(intent.getStringExtra("mode") ?: Mode.HD.name)
-                goForeground(progressNotif("Starting…", -1f))
-                enqueue(Task(url, mode, items = intent.getStringExtra("items"),
-                    count = intent.getIntExtra("count", 1)))
+                val url = intent.getStringExtra("url")
+                if (url == null) kick()
+                else enqueue(Task(url, runCatching { Mode.valueOf(intent.getStringExtra("mode") ?: "HD") }.getOrDefault(Mode.HD),
+                    items = intent.getStringExtra("items"), count = intent.getIntExtra("count", 1)))
             }
-            ACTION_IMAGES -> {
-                val t = pendingImages ?: return START_NOT_STICKY
-                pendingImages = null
-                goForeground(progressNotif("Starting…", -1f))
-                enqueue(t)
-            }
+            else -> kick()
         }
         return START_NOT_STICKY
     }
 
-    private fun enqueue(t: Task) {
+    fun kick() {
+        if (worker?.isActive == true) return
+        if (waitingCount() > 0) worker = scope.launch { runQueue() } else shutdown()
+    }
+
+    private fun shutdown() {
+        if (worker?.isActive == true) return
+        try { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
+        stopSelf()
+    }
+
+    fun enqueue(t: Task) {
         synchronized(lock) { waiting.add(t) }
         publish()
         if (worker?.isActive == true) {
@@ -256,7 +297,14 @@ class DownloadService : Service() {
                 } ?: break
                 stop = null
                 running = next; curId = next.id; publish()
-                if (next.images != null) runImages(next) else runOne(next.url, next.mode, next.items, next.count)
+                try {
+                    if (next.images != null) runImages(next) else runOne(next.url, next.mode, next.items, next.count)
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e
+                } catch (e: Throwable) {
+                    CrashLog.save(this, e, "download job")
+                    _state.value = DlState(Phase.FAILED, "Something went wrong with this download:\n" +
+                        (e.message ?: e.javaClass.simpleName).take(200), lastUrl = next.url, lastMode = next.mode)
+                }
                 running = null
                 when (stop) {
                     Stop.HOLD -> {        // put it back at the front, paused; partial file is kept
@@ -272,8 +320,8 @@ class DownloadService : Service() {
             }
         } finally {
             wakeLock?.let { if (it.isHeld) it.release() }
-            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            // A job may have been added in the last moment — keep going instead of stopping
+            main.post { worker = null; kick() }
         }
     }
 
@@ -411,6 +459,8 @@ class DownloadService : Service() {
 
 
     override fun onDestroy() {
+        instance = null
+        main.removeCallbacksAndMessages(null)
         scope.cancel()
         wakeLock?.let { if (it.isHeld) it.release() }
         super.onDestroy()

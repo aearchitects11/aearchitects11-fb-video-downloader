@@ -22,7 +22,8 @@ class App : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        Cookies.init(this)
+        CrashLog.install(this)
+        try { Cookies.init(this) } catch (e: Throwable) { CrashLog.save(this, e, "cookies init") }
         appScope.launch {
             try {
                 YoutubeDL.getInstance().init(this@App)

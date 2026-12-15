@@ -53,7 +53,7 @@ class ImagePickActivity : AppCompatActivity() {
         override fun getItemCount() = items.size
         override fun onCreateViewHolder(p: ViewGroup, t: Int): Holder {
             val v = ItemPickBinding.inflate(LayoutInflater.from(p.context), p, false)
-            v.root.layoutParams.height = p.width / 3
+            v.root.layoutParams.height = (if (p.width > 0) p.width else p.resources.displayMetrics.widthPixels) / 3
             return Holder(v)
         }
         override fun onBindViewHolder(h: Holder, pos: Int) {
