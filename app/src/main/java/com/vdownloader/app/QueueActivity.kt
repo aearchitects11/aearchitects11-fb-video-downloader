@@ -32,6 +32,7 @@ class QueueActivity : AppCompatActivity() {
         b.list.layoutManager = LinearLayoutManager(this)
         b.list.adapter = adapter
         touch.attachToRecyclerView(b.list)
+        DownloadService.resumePending(this)
 
         b.btnClearAll.setOnClickListener {
             if (rows.isEmpty()) return@setOnClickListener

@@ -24,6 +24,7 @@ class App : Application() {
         super.onCreate()
         CrashLog.install(this)
         try { Cookies.init(this) } catch (e: Throwable) { CrashLog.save(this, e, "cookies init") }
+        try { DownloadService.loadSaved(this) } catch (e: Throwable) { CrashLog.save(this, e, "queue load") }
         appScope.launch {
             try {
                 YoutubeDL.getInstance().init(this@App)

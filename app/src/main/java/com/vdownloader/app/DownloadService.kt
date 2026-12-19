@@ -39,7 +39,8 @@ data class Task(val url: String, val mode: Mode, val images: List<Img>? = null,
     @Volatile var held = false
     @Volatile var progress = -1f
     @Volatile var status = ""
-    @Volatile var nextImage = 0   // images already saved, so a held batch doesn't repeat them
+    @Volatile var nextImage = 0
+    @Volatile var retries = 0   // images already saved, so a held batch doesn't repeat them
     val title: String get() {
         val host = Errors.hostLabel(url)
         return when {
@@ -98,7 +99,7 @@ class DownloadService : Service() {
         fun start(ctx: Context, url: String, mode: Mode, items: String? = null, count: Int = 1) {
             val t = Task(url, mode, items = items, count = count)
             instance?.let { svc -> main.post { svc.enqueue(t) }; return }
-            synchronized(lock) { waiting.add(t) }; publish()
+            synchronized(lock) { waiting.add(t) }; publish(); persist()
             launch(ctx, ACTION_KICK)
         }
 
@@ -128,7 +129,7 @@ class DownloadService : Service() {
         fun startImages(ctx: Context, imgs: List<Img>, referer: String, ua: String) {
             val t = Task(referer, Mode.HD, imgs, referer, ua)
             instance?.let { svc -> main.post { svc.enqueue(t) }; return }
-            synchronized(lock) { waiting.add(t) }; publish()
+            synchronized(lock) { waiting.add(t) }; publish(); persist()
             launch(ctx, ACTION_KICK)
         }
 
@@ -152,6 +153,7 @@ class DownloadService : Service() {
                 var n = 0
                 for (t in waiting) {
                     val st = if (t.held) "On hold" + (if (t.progress > 0) "  •  ${t.progress.toInt()}% done" else "")
+                             else if (it_offline(t)) "Waiting for internet  •  #${++n} in line"
                              else "Waiting  •  #${++n} in line"
                     list += QView(t.id, t.title, st, t.progress, t.held, false)
                 }
@@ -159,17 +161,37 @@ class DownloadService : Service() {
             _queue.value = list
         }
 
+        private fun it_offline(t: Task) = t.status.startsWith("Waiting for internet")
+
         internal fun waitingCount() = synchronized(lock) { waiting.count { !it.held } }
+
+        @Volatile private var appCtx: Context? = null
+
+        /** Writes the queue (running job first) to the phone. */
+        internal fun persist() {
+            val ctx = appCtx ?: return
+            val list = synchronized(lock) { listOfNotNull(running) + waiting }
+            QueueStore.save(ctx, list)
+        }
+
+        /** Called at app start: bring back the queue saved last time. */
+        fun loadSaved(ctx: Context) {
+            appCtx = ctx.applicationContext
+            synchronized(lock) {
+                if (waiting.isEmpty() && running == null) waiting.addAll(QueueStore.load(ctx))
+            }
+            publish()
+        }
 
         fun hold(id: Long) {
             if (running?.id == id) { stop = Stop.HOLD; killProcess(); return }
             synchronized(lock) { waiting.find { it.id == id }?.held = true }
-            publish()
+            publish(); persist()
         }
 
         fun resume(ctx: Context, id: Long) {
             synchronized(lock) { waiting.find { it.id == id }?.held = false }
-            publish()
+            publish(); persist()
             instance?.let { svc -> main.post { svc.kick() }; return }
             launch(ctx, ACTION_KICK)
         }
@@ -178,7 +200,7 @@ class DownloadService : Service() {
             if (running?.id == id) { stop = Stop.CANCEL; killProcess(); return }
             synchronized(lock) { waiting.removeAll { it.id == id } }
             File(ctx.cacheDir, "dl/$id").deleteRecursively()
-            publish()
+            publish(); persist()
         }
 
         /** delta -1 = up, +1 = down */
@@ -189,7 +211,7 @@ class DownloadService : Service() {
                 if (i < 0 || j !in waiting.indices) return
                 java.util.Collections.swap(waiting, i, j)
             }
-            publish()
+            publish(); persist()
         }
 
         fun moveTo(from: Int, to: Int) {
@@ -197,14 +219,14 @@ class DownloadService : Service() {
                 if (from !in waiting.indices || to !in waiting.indices) return
                 waiting.add(to, waiting.removeAt(from))
             }
-            publish()
+            publish(); persist()
         }
 
         fun clearAll(ctx: Context) {
             synchronized(lock) { waiting.clear() }
             File(ctx.cacheDir, "dl").deleteRecursively()
             if (running != null) { stop = Stop.CANCEL; killProcess() }
-            publish()
+            publish(); persist()
         }
 
         private fun killProcess() {
@@ -259,7 +281,7 @@ class DownloadService : Service() {
             }
             else -> kick()
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     fun kick() {
@@ -275,7 +297,7 @@ class DownloadService : Service() {
 
     fun enqueue(t: Task) {
         synchronized(lock) { waiting.add(t) }
-        publish()
+        publish(); persist()
         if (worker?.isActive == true) {
             _state.value = _state.value.copy(queued = waitingCount())
         } else {
@@ -292,11 +314,15 @@ class DownloadService : Service() {
         wakeLock?.acquire(3 * 60 * 60 * 1000L)
         try {
             while (true) {
+                if (waitingCount() == 0) break
+                if (!Net.isOnline(this)) waitForInternet()
                 val next = synchronized(lock) {
                     waiting.firstOrNull { !it.held }?.also { waiting.remove(it) }
                 } ?: break
-                stop = null
-                running = next; curId = next.id; publish()
+                stop = null; netRetry = false
+                next.status = ""
+                synchronized(lock) { waiting.forEach { if (it.status.startsWith("Waiting for internet")) it.status = "" } }
+                running = next; curId = next.id; publish(); persist()
                 try {
                     if (next.images != null) runImages(next) else runOne(next.url, next.mode, next.items, next.count)
                 } catch (e: kotlinx.coroutines.CancellationException) { throw e
@@ -313,16 +339,35 @@ class DownloadService : Service() {
                         _state.value = DlState(Phase.CANCELLED, "Download on hold — resume it from the queue.")
                     }
                     Stop.CANCEL -> File(cacheDir, "dl/${next.id}").deleteRecursively()
-                    null -> {}
+                    null -> if (netRetry && next.retries < 50) {
+                        // Internet dropped: keep it at the front and continue when back online
+                        next.retries++
+                        next.status = "Waiting for internet…"
+                        synchronized(lock) { waiting.add(0, next) }
+                        _state.value = DlState(Phase.BUSY, "No internet — downloads will continue when you're back online.",
+                            -1f, queued = waitingCount())
+                        if (Net.isOnline(this)) kotlinx.coroutines.delay(10_000)   // server hiccup: short pause
+                    } else File(cacheDir, "dl/${next.id}").deleteRecursively()
                 }
-                stop = null
-                publish()
+                stop = null; netRetry = false
+                publish(); persist()
             }
         } finally {
             wakeLock?.let { if (it.isHeld) it.release() }
             // A job may have been added in the last moment — keep going instead of stopping
             main.post { worker = null; kick() }
         }
+    }
+
+    @Volatile private var netRetry = false
+
+    private suspend fun waitForInternet() {
+        val text = "Waiting for internet…  ${waitingCount()} in queue"
+        _state.value = DlState(Phase.BUSY, "No internet — downloads will continue when you're back online.", -1f, queued = waitingCount())
+        synchronized(lock) { waiting.forEach { if (!it.held) it.status = "Waiting for internet…" } }
+        publish()
+        try { nm.notify(NOTIF_ID, progressNotif(text, -1f)) } catch (_: Exception) {}
+        Net.awaitOnline(this)
     }
 
     private suspend fun runOne(url: String, mode: Mode, items: String? = null, count: Int = 1) {
@@ -356,7 +401,7 @@ class DownloadService : Service() {
         // Site blocked the downloader? Try other ways before giving up.
         val firstError = result.exceptionOrNull()
         var fallbackNote = ""
-        if (firstError != null && !cancelled && items == null &&
+        if (firstError != null && !cancelled && items == null && Net.isOnline(this) && !Errors.isNetwork(firstError) &&
             (Errors.isBlocked(firstError) || Errors.isLoginError(firstError) || Errors.hiddenOnX(firstError))) {
             val prog: (Float) -> Unit = { p -> busy("Downloading… ${p.toInt()}%", p) }
 
@@ -408,6 +453,7 @@ class DownloadService : Service() {
                 100f, site, null, url, mode, uri, mime, waitingCount())
             doneNotif(title, if (names.size > 1) "Tap to open" else names.first(), uri, image = names.size > 1)
         }.onFailure { t ->
+            if (!Net.isOnline(this) || Errors.isNetwork(t)) { netRetry = true; return }
             val needsLogin = site != null &&
                 (Errors.isLoginError(t) || (site == Site.X && Errors.hiddenOnX(t)))
             val note = if (fallbackNote.isNotEmpty()) "\n\nDetails: $fallbackNote" else ""
@@ -422,18 +468,21 @@ class DownloadService : Service() {
         var lastUri: android.net.Uri? = null
         ok = t.nextImage
         imgs.forEachIndexed { i, img ->
-            if (cancelled || i < t.nextImage) return@forEachIndexed
+            if (cancelled || netRetry || i < t.nextImage) return@forEachIndexed
+            if (!Net.isOnline(this)) { netRetry = true; return@forEachIndexed }
             val text = "Saving images… ${i + 1} of ${imgs.size}"
             _state.value = DlState(Phase.BUSY, text, i * 100f / imgs.size, null, null, t.url, Mode.HD, queued = waitingCount())
             nm.notify(NOTIF_ID, progressNotif(text, i * 100f / imgs.size))
             running?.let { it.status = text; it.progress = i * 100f / imgs.size }; publish()
-            try { lastUri = Images.downloadOne(this, img, t.referer, t.ua, i); ok++ } catch (_: Exception) { }
-            if (!cancelled) t.nextImage = i + 1
+            try { lastUri = Images.downloadOne(this, img, t.referer, t.ua, i); ok++ }
+            catch (_: Exception) { if (!Net.isOnline(this)) { netRetry = true; return@forEachIndexed } }
+            if (!cancelled) { t.nextImage = i + 1; if (i % 5 == 0) persist() }
         }
         if (cancelled) {
             _state.value = DlState(Phase.CANCELLED, "Cancelled — $ok image(s) saved.")
             return
         }
+        if (netRetry) return     // continues from the next image when back online
         val failed = imgs.size - ok
         val msg = "✓ $ok image(s) saved from $label" +
             (if (failed > 0) "\n$failed could not be downloaded" else "") +
@@ -544,7 +593,7 @@ class DownloadService : Service() {
             ?.sortedBy { it.name }
             .orEmpty()
         // With several videos, keep whatever succeeded; otherwise report the real error
-        if (files.isEmpty()) { tmp.deleteRecursively(); throw err ?: IllegalStateException("No file was created") }
+        if (files.isEmpty()) throw err ?: IllegalStateException("No file was created")
         var last: Uri? = null
         for (f in files) last = saveToMediaStore(f, mode == Mode.AUDIO)
         tmp.deleteRecursively()
@@ -629,6 +678,17 @@ class DownloadService : Service() {
 }
 
 object Errors {
+    /** Connection problems (no internet, dropped Wi-Fi, timeouts) — retry later instead of failing. */
+    fun isNetwork(t: Throwable): Boolean {
+        val m = (t.message ?: "").lowercase()
+        return listOf("unable to resolve host", "failed to resolve", "name resolution", "no address associated",
+            "network is unreachable", "connection reset", "connection refused", "connection aborted",
+            "timed out", "timeout", "errno 7", "errno 101", "errno 104", "errno 110", "errno 111",
+            "eof occurred", "connectionerror", "remote end closed", "incompleteread", "software caused connection abort",
+            "unknownhost").any { it in m } || t is java.net.UnknownHostException || t is java.net.SocketTimeoutException ||
+            t is java.net.ConnectException || t is java.net.SocketException
+    }
+
     /** The site refused the downloader itself (not a login problem). */
     fun isBlocked(t: Throwable): Boolean {
         val m = (t.message ?: "").lowercase()
